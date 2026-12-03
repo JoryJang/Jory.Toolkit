@@ -12,6 +12,7 @@
     <TargetFrameworkVersion>v4.5.2</TargetFrameworkVersion>
     <FileAlignment>512</FileAlignment>
     <Deterministic>false</Deterministic>
+    <LangVersion>7.3</LangVersion>
     <TargetFrameworkProfile />
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|AnyCPU' ">
@@ -44,16 +45,21 @@
     <Reference Include="System.Xml" />
   </ItemGroup>
   <ItemGroup>
-    <Compile Include="BufferStack.cs" />
-    <Compile Include="IPacketReader.cs" />
+    <Compile Include="Buffers\SegmentBufferPool.cs" />
+    <Compile Include="Core\DelimiterPacketReader.cs" />
+    <Compile Include="Core\IPacketReader.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="Serial\SerialClass.cs" />
-    <Compile Include="Socket\SocketAsyncEventArgsStack.cs" />
-    <Compile Include="Socket\SocketClient.cs" />
-    <Compile Include="Socket\SocketExtend.cs" />
-    <Compile Include="Socket\TcpConnector.cs" />
-    <Compile Include="Socket\TcpListenerAsync.cs" />
-    <Compile Include="Socket\TcpSession.cs" />
+    <Compile Include="Serial\SerialPortSettings.cs" />
+    <Compile Include="Serial\SerialPortTransport.cs" />
+    <Compile Include="Sockets\ISocketOperationOwner.cs" />
+    <Compile Include="Sockets\SocketAsyncEventArgsPool.cs" />
+    <Compile Include="Sockets\SocketExtensions.cs" />
+    <Compile Include="Sockets\TcpClientConnection.cs" />
+    <Compile Include="Sockets\TcpConnector.cs" />
+    <Compile Include="Sockets\TcpServer.cs" />
+    <Compile Include="Sockets\TcpSession.cs" />
+    <Compile Include="Sockets\UdpEndpoint.cs" />
+    <Compile Include="Sockets\UdpPacket.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

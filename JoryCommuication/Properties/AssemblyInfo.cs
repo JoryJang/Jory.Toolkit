@@ -5,11 +5,11 @@ using System.Runtime.InteropServices;
 // 有关程序集的一般信息由以下
 // 控制。更改这些特性值可修改
 // 与程序集关联的信息。
-[assembly: AssemblyTitle("Sockets")]
-[assembly: AssemblyDescription("")]
+[assembly: AssemblyTitle("Jory.Communication")]
+[assembly: AssemblyDescription("TCP/串口通信库：会话管理、分包、缓冲区复用")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("ZYR")]
-[assembly: AssemblyProduct("Sockets")]
+[assembly: AssemblyProduct("Jory.Communication")]
 [assembly: AssemblyCopyright("Copyright © ZYR 2022")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]

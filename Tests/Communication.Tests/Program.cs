@@ -1,0 +1,794 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
+using System.Security.Cryptography;
+using System.Text;
+using Jory.Communication.Buffers;
+using Jory.Communication.Sockets;
+
+namespace Jory.Communication.Tests
+{
+    internal static class Program
+    {
+        private static int _failures;
+
+        private static int Main()
+        {
+            Run("SegmentBufferPool 租赁/归还/容量上限", TestBufferPool);
+            Run("DelimiterPacketReader 粘包与拆包", TestPacketReader);
+            Run("大包收发完整性（部分发送）", TestLargePayload);
+            Run("分包事件端到端", TestPacketFraming);
+            Run("断线自动重连", TestReconnect);
+            Run("Stop/Start 复用同一客户端", TestRestartClient);
+            Run("会话关闭事件只触发一次", TestCloseOnce);
+            Run("服务端反复启停", TestServerStartStopLoop);
+            Run("多会话并发", TestManySessions);
+            Run("UDP 数据报收发与空数据报", TestUdpDatagram);
+            Run("UDP 超长数据报截断检测", TestUdpTruncation);
+            Run("UDP 连接模式过滤非对端来源", TestUdpConnectFilter);
+            Run("UDP 多线程并发发送", TestUdpConcurrentSend);
+            Run("UDP 关闭幂等与重新打开", TestUdpLifecycle);
+            Run("UDP 组播双监听", TestUdpMulticast);
+
+            Console.WriteLine();
+            Console.WriteLine(_failures == 0 ? "全部通过" : "失败 " + _failures + " 项");
+            return _failures == 0 ? 0 : 1;
+        }
+
+        private static void TestBufferPool()
+        {
+            using (var pool = new SegmentBufferPool(1024, 4, 2))
+            {
+                Assert(pool.CapacityBlocks == 4, "初始段容量错误");
+
+                var rented = new List<KeyValuePair<byte[], int>>();
+
+                for (int i = 0; i < 8; i++)
+                {
+                    byte[] buffer;
+                    int offset;
+                    Assert(pool.TryRent(out buffer, out offset), "第 " + (i + 1) + " 块租赁失败");
+                    rented.Add(new KeyValuePair<byte[], int>(buffer, offset));
+                }
+
+                Assert(pool.CapacityBlocks == 8, "扩容后容量错误");
+
+                for (int i = 0; i < rented.Count; i++)
+                {
+                    for (int j = i + 1; j < rented.Count; j++)
+                    {
+                        bool same = ReferenceEquals(rented[i].Key, rented[j].Key) && rented[i].Value == rented[j].Value;
+                        Assert(!same, "存在重复出租的块");
+                    }
+                }
+
+                byte[] extra;
+                int extraOffset;
+                Assert(!pool.TryRent(out extra, out extraOffset), "达到段上限后仍返回了块");
+
+                foreach (KeyValuePair<byte[], int> item in rented)
+                {
+                    Assert(pool.Return(item.Key, item.Value), "归还未成功");
+                }
+
+                Assert(pool.RentedBlockCount == 0, "归还后占用计数不为 0");
+                Assert(!pool.Return(rented[0].Key, rented[0].Value), "重复归还未被拒绝");
+
+                for (int i = 0; i < 8; i++)
+                {
+                    byte[] buffer;
+                    int offset;
+                    Assert(pool.TryRent(out buffer, out offset), "归还后重新租赁失败");
+                }
+            }
+        }
+
+        private static void TestPacketReader()
+        {
+            using (var reader = new DelimiterPacketReader((byte)'\n'))
+            {
+                byte[] first = Encoding.ASCII.GetBytes("AB\nCD");
+                IList<byte[]> packets = reader.TryReadPackets(first, 0, first.Length);
+
+                Assert(packets != null && packets.Count == 1, "粘包解析数量错误");
+                Assert(Encoding.ASCII.GetString(packets[0]) == "AB", "第一帧内容错误");
+                Assert(reader.PendingBytes == 2, "半包缓存长度错误");
+
+                byte[] second = Encoding.ASCII.GetBytes("\nEF\n");
+                packets = reader.TryReadPackets(second, 0, second.Length);
+
+                Assert(packets != null && packets.Count == 2, "拆包后解析数量错误");
+                Assert(Encoding.ASCII.GetString(packets[0]) == "CD", "第二帧内容错误");
+                Assert(Encoding.ASCII.GetString(packets[1]) == "EF", "第三帧内容错误");
+                Assert(reader.PendingBytes == 0, "解析完成后缓存未清空");
+
+                packets = reader.TryReadPackets(new byte[] { 1, 2, 3 }, 0, 3);
+                Assert(packets == null, "无分隔符时应返回 null");
+                Assert(reader.PendingBytes == 3, "无分隔符时应缓存数据");
+
+                reader.Reset();
+                Assert(reader.PendingBytes == 0, "Reset 未清空缓存");
+            }
+        }
+
+        private static void TestLargePayload()
+        {
+            const int payloadSize = 512 * 1024;
+
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => session.DataReceived += (src, data) => src.Send(data);
+                server.Start();
+
+                using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    var connected = new ManualResetEventSlim(false);
+                    var completed = new ManualResetEventSlim(false);
+                    var received = new MemoryStream(payloadSize);
+                    var gate = new object();
+
+                    client.Closed += (c, ex) => Debug.WriteLine("客户端关闭：" + ex);
+                    client.Error += (c, ex) => Debug.WriteLine("客户端异常：" + ex);
+                    client.Connected += c => connected.Set();
+                    client.DataReceived += (c, data) =>
+                    {
+                        lock (gate)
+                        {
+                            received.Write(data, 0, data.Length);
+                            if (received.Length >= payloadSize) completed.Set();
+                        }
+                    };
+
+                    client.Start();
+                    Assert(connected.Wait(5000), "客户端 5s 内未连接");
+
+                    byte[] payload = CreatePayload(payloadSize, 1);
+                    const int chunkSize = 32 * 1024;
+                    for (int offset = 0; offset < payloadSize; offset += chunkSize)
+                    {
+                        int count = Math.Min(chunkSize, payloadSize - offset);
+                        Assert(client.Send(payload, offset, count), "发送失败");
+                    }
+
+                    Assert(completed.Wait(15000), "15s 内未收齐回显数据");
+
+                    byte[] actual;
+                    lock (gate)
+                    {
+                        actual = received.ToArray();
+                    }
+
+                    Assert(actual.Length == payloadSize, "回显长度错误：" + actual.Length);
+                    Assert(Hash(actual) == Hash(payload), "回显内容不一致");
+                }
+            }
+        }
+
+        private static void TestPacketFraming()
+        {
+            var packets = new List<string>();
+            var gate = new object();
+            var completed = new ManualResetEventSlim(false);
+
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.PacketReaderFactory = () => new DelimiterPacketReader((byte)'\n');
+                server.SessionAccepted += (srv, session) =>
+                    session.PacketsReceived += (src, list) =>
+                    {
+                        foreach (byte[] packet in list)
+                        {
+                            src.Send(packet);
+                            src.Send(new byte[] { (byte)'\n' });
+                        }
+                    };
+                server.Start();
+
+                using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port, () => new DelimiterPacketReader((byte)'\n')))
+                {
+                    var connected = new ManualResetEventSlim(false);
+                    client.Connected += c => connected.Set();
+                    client.PacketsReceived += (c, list) =>
+                    {
+                        lock (gate)
+                        {
+                            foreach (byte[] packet in list) packets.Add(Encoding.ASCII.GetString(packet));
+                            if (packets.Count >= 3) completed.Set();
+                        }
+                    };
+
+                    client.Start();
+                    Assert(connected.Wait(5000), "客户端 5s 内未连接");
+
+                    client.Send(Encoding.ASCII.GetBytes("AAA\nBBB\n"));
+                    Thread.Sleep(50);
+                    client.Send(Encoding.ASCII.GetBytes("CCC\n"));
+
+                    Assert(completed.Wait(5000), "5s 内未收到 3 个完整包，实际 " + packets.Count);
+
+                    lock (gate)
+                    {
+                        Assert(packets.Count == 3, "包数量错误：" + packets.Count);
+                        Assert(packets[0] == "AAA", "第 1 包内容错误：" + packets[0]);
+                        Assert(packets[1] == "BBB", "第 2 包内容错误：" + packets[1]);
+                        Assert(packets[2] == "CCC", "第 3 包内容错误：" + packets[2]);
+                    }
+                }
+            }
+        }
+
+        private static void TestReconnect()
+        {
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => session.DataReceived += (src, data) => src.Send(data);
+                server.Start();
+
+                using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    client.InitialReconnectDelay = 200;
+                    client.MaxReconnectDelay = 1000;
+                    client.ReconnectDelay = 100;
+
+                    var connected = new ManualResetEventSlim(false);
+                    var closed = new ManualResetEventSlim(false);
+                    client.Connected += c => connected.Set();
+                    client.Closed += (c, ex) => closed.Set();
+
+                    client.Start();
+                    Assert(connected.Wait(5000), "首次连接失败");
+
+                    server.Stop();
+                    Assert(closed.Wait(5000), "服务端停止后客户端未收到关闭通知");
+
+                    connected.Reset();
+                    server.Start();
+                    Assert(connected.Wait(10000), "服务端恢复后客户端 10s 内未重连");
+
+                    var received = new MemoryStream();
+                    var echo = new ManualResetEventSlim(false);
+                    object gate = new object();
+                    client.DataReceived += (c, data) =>
+                    {
+                        lock (gate)
+                        {
+                            received.Write(data, 0, data.Length);
+                            if (received.Length >= 4) echo.Set();
+                        }
+                    };
+
+                    Assert(client.Send(Encoding.ASCII.GetBytes("ping")), "重连后发送失败");
+                    Assert(echo.Wait(5000), "重连后未收到回显");
+
+                    lock (gate)
+                    {
+                        Assert(Encoding.ASCII.GetString(received.ToArray()) == "ping", "重连后回显内容错误");
+                    }
+                }
+            }
+        }
+
+        private static void TestRestartClient()
+        {
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => session.DataReceived += (src, data) => src.Send(data);
+                server.Start();
+
+                using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    var connected = new ManualResetEventSlim(false);
+                    client.Connected += c => connected.Set();
+
+                    client.Start();
+                    Assert(connected.Wait(5000), "首次连接失败");
+
+                    client.Stop();
+                    Assert(!client.IsConnected, "Stop 后仍报告已连接");
+
+                    connected.Reset();
+                    client.Start();
+                    Assert(connected.Wait(5000), "Stop 后重新 Start 未能连接");
+
+                    var echo = new ManualResetEventSlim(false);
+                    var received = new MemoryStream();
+                    var gate = new object();
+                    client.DataReceived += (c, data) =>
+                    {
+                        lock (gate)
+                        {
+                            received.Write(data, 0, data.Length);
+                            echo.Set();
+                        }
+                    };
+
+                    Assert(client.Send(new byte[] { 0x31, 0x32 }), "复用后发送失败");
+                    Assert(echo.Wait(5000), "复用后未收到回显");
+
+                    lock (gate)
+                    {
+                        Assert(received.Length == 2, "复用后回显长度错误");
+                    }
+                }
+            }
+        }
+
+        private static void TestCloseOnce()
+        {
+            int closedCount = 0;
+            var closed = new ManualResetEventSlim(false);
+
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) =>
+                {
+                    session.Closed += (s, ex) =>
+                    {
+                        Interlocked.Increment(ref closedCount);
+                        closed.Set();
+                    };
+                    session.Close();
+                    session.Close();
+                    session.Dispose();
+                };
+                server.Start();
+
+                using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    client.AutoReconnect = false;
+                    client.Start();
+                    Assert(closed.Wait(5000), "会话未关闭");
+                    Thread.Sleep(200);
+                    Assert(closedCount == 1, "关闭事件触发次数错误：" + closedCount);
+                }
+            }
+        }
+
+        private static void TestServerStartStopLoop()
+        {
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => session.DataReceived += (src, data) => src.Send(data);
+
+                for (int i = 0; i < 20; i++)
+                {
+                    server.Start();
+                    Assert(server.IsActive, "第 " + i + " 轮未进入监听状态");
+
+                    using (var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port))
+                    {
+                        var connected = new ManualResetEventSlim(false);
+                        client.Connected += c => connected.Set();
+                        client.Start();
+                        Assert(connected.Wait(3000), "第 " + i + " 轮连接失败");
+                    }
+
+                    server.Stop();
+                    Assert(!server.IsActive, "第 " + i + " 轮停止后仍为活动状态");
+                }
+
+                Assert(server.SessionCount == 0, "停止后残留会话：" + server.SessionCount);
+            }
+        }
+
+        private static void TestManySessions()
+        {
+            const int sessionCount = 20;
+            const int payloadSize = 4096;
+
+            using (var server = new TcpServer(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => session.DataReceived += (src, data) => src.Send(data);
+                server.Start();
+
+                var clients = new List<TcpClientConnection>();
+                var connectedFlags = new List<ManualResetEventSlim>();
+                var completedFlags = new List<ManualResetEventSlim>();
+                var streams = new List<MemoryStream>();
+                var payloads = new List<byte[]>();
+                object gate = new object();
+
+                try
+                {
+                    for (int i = 0; i < sessionCount; i++)
+                    {
+                        var client = new TcpClientConnection("127.0.0.1", server.LocalEndPoint.Port);
+                        var connectedFlag = new ManualResetEventSlim(false);
+                        var completedFlag = new ManualResetEventSlim(false);
+                        var stream = new MemoryStream(payloadSize);
+                        byte[] payload = CreatePayload(payloadSize, 100 + i);
+
+                        client.Connected += c => connectedFlag.Set();
+                        client.DataReceived += (c, data) =>
+                        {
+                            lock (gate)
+                            {
+                                stream.Write(data, 0, data.Length);
+                                if (stream.Length >= payloadSize) completedFlag.Set();
+                            }
+                        };
+
+                        clients.Add(client);
+                        connectedFlags.Add(connectedFlag);
+                        completedFlags.Add(completedFlag);
+                        streams.Add(stream);
+                        payloads.Add(payload);
+
+                        client.Start();
+                    }
+
+                    for (int i = 0; i < sessionCount; i++)
+                    {
+                        Assert(connectedFlags[i].Wait(8000), "会话 " + i + " 连接超时");
+                    }
+
+                    for (int i = 0; i < sessionCount; i++)
+                    {
+                        Assert(clients[i].Send(payloads[i]), "会话 " + i + " 发送失败");
+                    }
+
+                    for (int i = 0; i < sessionCount; i++)
+                    {
+                        Assert(completedFlags[i].Wait(15000), "会话 " + i + " 未收齐回显");
+                    }
+
+                    for (int i = 0; i < sessionCount; i++)
+                    {
+                        byte[] actual;
+                        lock (gate)
+                        {
+                            actual = streams[i].ToArray();
+                        }
+
+                        Assert(Hash(actual) == Hash(payloads[i]), "会话 " + i + " 回显内容不一致");
+                    }
+
+                    Assert(server.SessionCount >= sessionCount, "服务端会话数不足：" + server.SessionCount);
+                }
+                finally
+                {
+                    foreach (TcpClientConnection client in clients) client.Dispose();
+                }
+            }
+        }
+
+        private static void TestUdpDatagram()
+        {
+            using (var receiver = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var sender = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var packets = new List<UdpPacket>();
+                var gate = new object();
+                var completed = new ManualResetEventSlim(false);
+
+                receiver.DatagramReceived += (endpoint, packet) =>
+                {
+                    lock (gate)
+                    {
+                        packets.Add(packet);
+                        if (packets.Count >= 2) completed.Set();
+                    }
+                };
+
+                receiver.Open();
+                sender.Open();
+
+                Assert(receiver.LocalEndPoint.Port != 0, "端口 0 未回填为系统分配端口");
+
+                Assert(sender.Send(Encoding.ASCII.GetBytes("hello"), receiver.LocalEndPoint), "文本数据报发送失败");
+                Assert(sender.Send(new byte[0], receiver.LocalEndPoint), "空数据报发送失败");
+
+                Assert(completed.Wait(5000), "5s 内未收到 2 个数据报");
+
+                lock (gate)
+                {
+                    Assert(packets.Count == 2, "数据报数量错误：" + packets.Count);
+                    Assert(packets[0].Length == 5, "负载长度错误：" + packets[0].Length);
+                    Assert(Encoding.ASCII.GetString(packets[0].Payload) == "hello", "负载内容错误");
+                    Assert(!packets[0].Truncated, "完整数据报被标记截断");
+
+                    var remote = packets[0].RemoteEndPoint as IPEndPoint;
+                    Assert(remote != null, "来源端点类型错误");
+                    Assert(remote.Port == sender.LocalEndPoint.Port, "来源端口错误：" + remote.Port);
+
+                    Assert(packets[1].Length == 0, "空数据报长度错误：" + packets[1].Length);
+                }
+
+                Assert(sender.LastActiveTime != default(DateTime), "发送成功后未更新时间戳");
+            }
+        }
+
+        private static void TestUdpTruncation()
+        {
+            using (var receiver = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var sender = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                receiver.ReceiveBufferSize = 512;
+
+                UdpPacket received = null;
+                var gotPacket = new ManualResetEventSlim(false);
+                var gotFailure = new ManualResetEventSlim(false);
+                SocketError failureCode = SocketError.Success;
+
+                receiver.ReceiveFailed += (endpoint, remote, error) =>
+                {
+                    failureCode = error;
+                    gotFailure.Set();
+                };
+                receiver.DatagramReceived += (endpoint, packet) =>
+                {
+                    received = packet;
+                    gotPacket.Set();
+                };
+
+                receiver.Open();
+                sender.Open();
+
+                Assert(sender.Send(new byte[2000], receiver.LocalEndPoint), "超长数据报发送失败");
+                Assert(gotPacket.Wait(5000), "5s 内未收到数据报");
+                Assert(gotFailure.Wait(2000), "未触发 ReceiveFailed");
+
+                Assert(received.Truncated, "超长数据报未标记截断");
+                Assert(received.Length <= 512, "截断后长度超过接收缓冲区：" + received.Length);
+                Assert(failureCode == SocketError.MessageSize, "截断错误码错误：" + failureCode);
+            }
+        }
+
+        private static void TestUdpConnectFilter()
+        {
+            using (var local = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var peer = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var intruder = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var received = new List<string>();
+                var gate = new object();
+                var gotPacket = new ManualResetEventSlim(false);
+
+                local.DatagramReceived += (endpoint, packet) =>
+                {
+                    lock (gate)
+                    {
+                        received.Add(Encoding.ASCII.GetString(packet.Payload));
+                        gotPacket.Set();
+                    }
+                };
+
+                local.Open();
+                peer.Open();
+                intruder.Open();
+
+                local.Connect(peer.LocalEndPoint);
+                Assert(local.IsConnected, "Connect 后未标记已连接");
+
+                Assert(intruder.Send(Encoding.ASCII.GetBytes("spoof"), local.LocalEndPoint), "伪造数据报发送失败");
+                Thread.Sleep(300);
+
+                Assert(peer.Send(Encoding.ASCII.GetBytes("real"), local.LocalEndPoint), "对端数据报发送失败");
+                Assert(gotPacket.Wait(5000), "5s 内未收到对端数据报");
+
+                Thread.Sleep(200);
+                lock (gate)
+                {
+                    Assert(received.Count == 1, "已连接端点收到了非对端来源的数据报：" + string.Join(",", received));
+                    Assert(received[0] == "real", "负载内容错误：" + received[0]);
+                }
+
+                var peerGot = new ManualResetEventSlim(false);
+                string peerText = null;
+                peer.DatagramReceived += (endpoint, packet) =>
+                {
+                    peerText = Encoding.ASCII.GetString(packet.Payload);
+                    peerGot.Set();
+                };
+
+                Assert(local.Send(Encoding.ASCII.GetBytes("back")), "已连接端点无参发送失败");
+                Assert(peerGot.Wait(5000), "对端 5s 内未收到已连接端点的数据报");
+                Assert(peerText == "back", "对端收到内容错误：" + peerText);
+
+                bool rejected = false;
+                try
+                {
+                    intruder.Send(Encoding.ASCII.GetBytes("x"));
+                }
+                catch (InvalidOperationException)
+                {
+                    rejected = true;
+                }
+
+                Assert(rejected, "未连接端点无参发送未抛出 InvalidOperationException");
+            }
+        }
+
+        private static void TestUdpConcurrentSend()
+        {
+            const int senderCount = 4;
+            const int perSender = 25;
+            const int payloadSize = 64;
+            int expected = senderCount * perSender;
+
+            using (var receiver = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var sender = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var ids = new HashSet<int>();
+                var gate = new object();
+                var completed = new ManualResetEventSlim(false);
+
+                receiver.ReceiveBufferSize = 64 * 1024;
+                receiver.DatagramReceived += (endpoint, packet) =>
+                {
+                    if (packet.Length != payloadSize) return;
+
+                    int id = BitConverter.ToInt32(packet.Payload, 0);
+                    lock (gate)
+                    {
+                        ids.Add(id);
+                        if (ids.Count >= expected) completed.Set();
+                    }
+                };
+
+                receiver.Open();
+                sender.Open();
+
+                var threads = new List<Thread>();
+                for (int t = 0; t < senderCount; t++)
+                {
+                    int baseId = t * perSender;
+                    var thread = new Thread(() =>
+                    {
+                        for (int i = 0; i < perSender; i++)
+                        {
+                            int id = baseId + i;
+                            byte[] payload = new byte[payloadSize];
+                            Buffer.BlockCopy(BitConverter.GetBytes(id), 0, payload, 0, 4);
+                            sender.Send(payload, receiver.LocalEndPoint);
+                        }
+                    });
+                    threads.Add(thread);
+                    thread.Start();
+                }
+
+                foreach (Thread thread in threads) thread.Join();
+                Assert(completed.Wait(10000), "10s 内未收齐数据报，实际 " + ids.Count + "/" + expected);
+
+                lock (gate)
+                {
+                    Assert(ids.Count == expected, "数据报数量错误：" + ids.Count);
+                }
+            }
+        }
+
+        private static void TestUdpLifecycle()
+        {
+            var endpoint = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0));
+            int closedCount = 0;
+            endpoint.Closed += (ep, reason) => Interlocked.Increment(ref closedCount);
+
+            endpoint.Open();
+            Assert(endpoint.IsOpen, "Open 后状态错误");
+
+            int port = endpoint.LocalEndPoint.Port;
+            Assert(port != 0, "端口未回填");
+
+            endpoint.Close();
+            endpoint.Close();
+
+            Assert(!endpoint.IsOpen, "Close 后仍为打开状态");
+            Assert(closedCount == 1, "关闭事件触发次数错误：" + closedCount);
+            Assert(!endpoint.Send(new byte[] { 0x01 }, new IPEndPoint(IPAddress.Loopback, port)), "关闭后发送未返回 false");
+
+            endpoint.Open();
+            Assert(endpoint.IsOpen, "重新打开失败");
+
+            using (var sender = new UdpEndpoint(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var gotPacket = new ManualResetEventSlim(false);
+                endpoint.DatagramReceived += (ep, packet) => gotPacket.Set();
+
+                sender.Open();
+                Assert(sender.Send(Encoding.ASCII.GetBytes("again"), endpoint.LocalEndPoint), "重新打开后发送失败");
+                Assert(gotPacket.Wait(5000), "重新打开后 5s 内未收到数据报");
+            }
+
+            endpoint.Dispose();
+        }
+
+        private static void TestUdpMulticast()
+        {
+            IPAddress group = IPAddress.Parse("239.255.42.99");
+            int port = GetFreeUdpPort();
+
+            using (var first = new UdpEndpoint(new IPEndPoint(IPAddress.Any, port)))
+            using (var second = new UdpEndpoint(new IPEndPoint(IPAddress.Any, port)))
+            using (var sender = new UdpEndpoint(new IPEndPoint(IPAddress.Any, 0)))
+            {
+                first.ReuseAddress = true;
+                second.ReuseAddress = true;
+
+                int firstCount = 0;
+                int secondCount = 0;
+                var allReceived = new ManualResetEventSlim(false);
+                object gate = new object();
+
+                first.DatagramReceived += (ep, packet) =>
+                {
+                    lock (gate)
+                    {
+                        firstCount++;
+                        if (firstCount > 0 && secondCount > 0) allReceived.Set();
+                    }
+                };
+                second.DatagramReceived += (ep, packet) =>
+                {
+                    lock (gate)
+                    {
+                        secondCount++;
+                        if (firstCount > 0 && secondCount > 0) allReceived.Set();
+                    }
+                };
+
+                first.Open();
+                first.JoinMulticastGroup(group);
+
+                second.Open();
+                second.JoinMulticastGroup(group);
+
+                sender.Open();
+
+                Assert(sender.Send(Encoding.ASCII.GetBytes("multicast"), new IPEndPoint(group, port)), "组播发送失败");
+                Assert(allReceived.Wait(5000), "5s 内两个监听者未都收到组播，实际 " + firstCount + "/" + secondCount);
+
+                first.LeaveMulticastGroup(group);
+                second.LeaveMulticastGroup(group);
+            }
+        }
+
+        private static int GetFreeUdpPort()
+        {
+            using (var probe = new UdpEndpoint(new IPEndPoint(IPAddress.Any, 0)))
+            {
+                probe.Open();
+                return probe.LocalEndPoint.Port;
+            }
+        }
+
+        private static byte[] CreatePayload(int size, int seed)
+        {
+            var data = new byte[size];
+            var random = new Random(seed);
+            random.NextBytes(data);
+            return data;
+        }
+
+        private static string Hash(byte[] data)
+        {
+            using (var md5 = MD5.Create())
+            {
+                return BitConverter.ToString(md5.ComputeHash(data));
+            }
+        }
+
+        private static void Assert(bool condition, string message)
+        {
+            if (!condition) throw new InvalidOperationException(message);
+        }
+
+        private static void Run(string name, Action test)
+        {
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                test();
+                Console.WriteLine("[通过] " + name + " (" + watch.ElapsedMilliseconds + " ms)");
+            }
+            catch (Exception ex)
+            {
+                _failures++;
+                Console.WriteLine("[失败] " + name + "：" + ex.Message);
+            }
+        }
+    }
+}

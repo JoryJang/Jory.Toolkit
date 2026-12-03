@@ -1,6 +1,8 @@
 <Solution>
+  <Project Path="../Jory.CommonDemo/Jory.CommonDemo.csproj" Id="e19e41af-7ea8-4781-b6f9-b0ccfd36332e" />
   <Project Path="JoryCommonLibrary.csproj" />
   <Project Path="JoryCommuication/Jory.Communication.csproj" Id="20f0d6d9-61af-4c6b-837b-3b25612aeb5a" />
+  <Project Path="Tests\Communication.Tests\Jory.Communication.Tests.csproj" Id="7c1e4a22-9d3b-4c58-8e11-5a6f0b2d7c31" />
   <Project Path="Tests\Functions.Tests\Jory.Functions.Tests.csproj" Id="9b3c2a44-8e1f-4a2b-9c7d-3f4e222a1023" />
   <Project Path="Tests\IOC.Tests\Jory.IOC.Tests.csproj" Id="8a2c1b33-7d9e-4f1a-9b6c-2e3d111a0f12" />
 </Solution>
