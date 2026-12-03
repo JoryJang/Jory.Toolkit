@@ -10,6 +10,9 @@ using System.Threading.Tasks;
 
 namespace Jory.Common
 {
+    /// <summary>
+    /// 枚举反射扩展：在「枚举值 &lt;-&gt; 成员名」之间转换，并缓存每个枚举类型的映射字典以避免重复反射。
+    /// </summary>
     public static class EnumExtensions
     {
         private static readonly ConcurrentDictionary<Type, Dictionary<int, string>> EnumNameValueDict = new ConcurrentDictionary<Type, Dictionary<int, string>>();

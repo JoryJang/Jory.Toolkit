@@ -9,6 +9,10 @@ using System.Threading.Tasks;
 
 namespace Jory.Common
 {
+    /// <summary>
+    /// MVVM 基类，实现 <see cref="INotifyPropertyChanged"/> 并提供属性变更通知的通用封装。
+    /// 派生类的属性 setter 应通过 <see cref="SetProperty{T}"/> 赋值，以保证值变化时才触发通知。
+    /// </summary>
     public class PropertyChangedModel : INotifyPropertyChanged
     {
         /// <summary>

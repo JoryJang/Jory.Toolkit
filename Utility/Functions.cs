@@ -12,6 +12,10 @@ using System.Xml.Serialization;
 
 namespace Jory.Common
 {
+    /// <summary>
+    /// 通用静态工具类，覆盖文件目录操作、字节与数值的端序转换、十六进制与字符串编解码、
+    /// IP/MAC 地址校验、UI 线程调度等跨模块公共能力。所有成员均为无状态静态方法。
+    /// </summary>
     public static class Functions
     {
         #region 文件与目录操作
@@ -158,15 +162,16 @@ namespace Jory.Common
             return true;
         }
 
-        /// <summary>
-        /// 验证指定字符串是否是IP地址
-        /// </summary>
-        /// <param name="ipStr"></param>
-        /// <returns></returns>
+        /// <summary>IPv4 点分十进制地址匹配表达式，编译后复用</summary>
         private static readonly Regex IpAddressRegex = new Regex(
             @"^((0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})\.){3}(0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})$",
             RegexOptions.Compiled);
 
+        /// <summary>
+        /// 验证指定字符串是否是 IP 地址。仅接受 IPv4 点分十进制形式，每段取值 0 至 255。
+        /// </summary>
+        /// <param name="ipStr">待验证的地址字符串</param>
+        /// <returns>合法返回 true；null、空串或格式不符返回 false</returns>
         public static bool IsValidIPAddress(string ipStr)
         {
             if (string.IsNullOrEmpty(ipStr))
@@ -177,16 +182,17 @@ namespace Jory.Common
             return IpAddressRegex.IsMatch(ipStr);
         }
 
+        /// <summary>MAC 地址匹配表达式，六组两位十六进制数，组间分隔符须一致，编译后复用</summary>
+        private static readonly Regex MacAddressRegex = new Regex(
+            @"^([0-9A-Fa-f]{2}[:.-]){5}([0-9A-Fa-f]{2})$",
+            RegexOptions.Compiled);
+
         /// <summary>
         /// 验证指定字符串是否是合法的 MAC 地址。
         /// 支持的分隔符为 : . -，例如 00:1A:2B:3C:4D:5E、00-1A-2B-3C-4D-5E。
         /// </summary>
         /// <param name="macStr">待验证的 MAC 地址字符串。</param>
         /// <returns>合法返回 true；空串或不匹配格式返回 false。</returns>
-        private static readonly Regex MacAddressRegex = new Regex(
-            @"^([0-9A-Fa-f]{2}[:.-]){5}([0-9A-Fa-f]{2})$",
-            RegexOptions.Compiled);
-
         public static bool IsValidMacAddress(string macStr)
         {
             if (string.IsNullOrEmpty(macStr))
@@ -676,9 +682,9 @@ namespace Jory.Common
         /// <summary>
         /// 10进制整数转换成十六进制字符串
         /// </summary>
-        /// <param name="DataInt">10进制</param>
-        /// <param name="Len">长度</param>
-        /// <returns></returns>
+        /// <param name="dataInt">待转换的十进制整数</param>
+        /// <param name="Len">输出最小宽度，不足时左侧补 0，默认 2</param>
+        /// <returns>定宽大写十六进制字符串，实际位数超出宽度时按原位数输出</returns>
         public static string ToHexString(int dataInt, int Len = 2)
         {
             //string Value16 = Convert.ToString(DataInt, 16);
@@ -796,10 +802,11 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 把数据转换成指定长度2,4,8的比特数组
+        /// 把数据转换成指定长度的字节数组，高位在前、低位在后。
         /// </summary>
-        /// <param name="data"></param>
-        /// <returns></returns>
+        /// <param name="data">待转换的整数</param>
+        /// <param name="length">输出字节数，常用 2、4、8，默认 8</param>
+        /// <returns>长度为 length 的字节数组；数据位数超出时高位被截断</returns>
         public static byte[] Int64ToBytes(long data, int length = 8)
         {
             byte[] array = new byte[length];
@@ -891,7 +898,8 @@ namespace Jory.Common
         /// 将此实例的字节集合转成为它的等效的16进制字符串表示形式。
         /// </summary>
         /// <param name="array">字节集合</param>
-        /// <returns>返回转换后等效的16进制的字符串</returns>
+        /// <param name="separator">字节之间的分隔符，为空时直接拼接</param>
+        /// <returns>返回转换后等效的16进制的字符串；集合为 null 时返回空串</returns>
         public static string ToHexStr(this IEnumerable<byte> array, string separator = "")
         {
             if (array == null)
@@ -938,8 +946,11 @@ namespace Jory.Common
         /// <summary>
         /// byte数据转换成整形,高位在前
         /// </summary>
-        /// <param name="data"></param>
-        /// <returns></returns>
+        /// <param name="data">源字节数组</param>
+        /// <param name="begIndex">起始下标，默认 0</param>
+        /// <returns>转换结果；可用字节不足 4 个时按实际长度换算</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="begIndex"/> 超出数组下标范围</exception>
         public static int ToBigEndianInt32(this byte[] data, int begIndex = 0)
         {
             if (data == null)
@@ -966,8 +977,11 @@ namespace Jory.Common
         /// <summary>
         /// byte数据转换成int64
         /// </summary>
-        /// <param name="data"></param>
-        /// <returns></returns>
+        /// <param name="data">源字节数组</param>
+        /// <param name="begIndex">起始下标，默认 0</param>
+        /// <returns>转换结果；可用字节不足 8 个时按实际长度换算</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="begIndex"/> 超出数组下标范围</exception>
         public static long ToBigEndianInt64(this byte[] data, int begIndex = 0)
         {
             if (data == null)

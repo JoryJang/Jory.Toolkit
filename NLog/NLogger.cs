@@ -194,11 +194,11 @@ namespace Jory.Log
             return new FileTarget(targetName)
             {
                 // 日志文件路径：{basedir}/Logs/{前缀}{级别}-{日期}.log
-                FileName = "${basedir}/Logs/" + namePrefix + "${level}-${shortdate}.log",
+                FileName = "${basedir}/Logs/" + namePrefix + "${shortdate}-${level}.log",
                 Layout = "${longdate} [${level}] [Thread Id:${threadid}] ${message} ${exception:format=ToString}",
 
                 // 归档配置：文件超过 ArchiveAboveSize 时按序号归档
-                ArchiveFileName = "${basedir}/Logs/" + namePrefix + "${level}-${shortdate}.log",
+                ArchiveFileName = "${basedir}/Logs/" + namePrefix + "${shortdate}-${level}.log",
                 ArchiveAboveSize = ArchiveAboveSize,
                 ArchiveSuffixFormat = "_{0:000}",
 
@@ -224,6 +224,11 @@ namespace Jory.Log
             nLogger.Debug(ex, msg);
         }
 
+        /// <summary>
+        /// 写入 Debug 级别日志，消息按占位符格式化。
+        /// </summary>
+        /// <param name="msg">含占位符（如 <c>{0}</c>）的消息模板。</param>
+        /// <param name="args">占位符参数，按顺序替换；传 Exception 时请改用 <see cref="WriteDebug(string, Exception)"/> 以保留堆栈。</param>
         public static void WriteDebug(string msg, params object[] args) 
         { 
             nLogger.Debug(msg, args); 
@@ -239,6 +244,11 @@ namespace Jory.Log
             nLogger.Info(ex, msg);
         }
 
+        /// <summary>
+        /// 写入 Info 级别日志，消息按占位符格式化。
+        /// </summary>
+        /// <param name="msg">含占位符（如 <c>{0}</c>）的消息模板。</param>
+        /// <param name="args">占位符参数，按顺序替换；传 Exception 时请改用 <see cref="WriteInfo(string, Exception)"/> 以保留堆栈。</param>
         public static void WriteInfo(string msg, params object[] args)
         {
             nLogger.Info(msg, args);
@@ -254,6 +264,11 @@ namespace Jory.Log
             nLogger.Warn(ex, msg);
         }
 
+        /// <summary>
+        /// 写入 Warn 级别日志，消息按占位符格式化。
+        /// </summary>
+        /// <param name="msg">含占位符（如 <c>{0}</c>）的消息模板。</param>
+        /// <param name="args">占位符参数，按顺序替换；传 Exception 时请改用 <see cref="WriteWarn(string, Exception)"/> 以保留堆栈。</param>
         public static void WriteWarn(string msg, params object[] args)
         {
             nLogger.Warn(msg, args);
@@ -269,6 +284,11 @@ namespace Jory.Log
             nLogger.Error(ex, msg);
         }
 
+        /// <summary>
+        /// 写入 Error 级别日志，消息按占位符格式化。
+        /// </summary>
+        /// <param name="msg">含占位符（如 <c>{0}</c>）的消息模板。</param>
+        /// <param name="args">占位符参数，按顺序替换；传 Exception 时请改用 <see cref="WriteError(string, Exception)"/> 以保留堆栈。</param>
         public static void WriteError(string msg, params object[] args)
         {
             nLogger.Error(msg, args);
@@ -284,6 +304,11 @@ namespace Jory.Log
             nLogger.Fatal(ex, msg);
         }
 
+        /// <summary>
+        /// 写入 Fatal 级别日志，消息按占位符格式化。
+        /// </summary>
+        /// <param name="msg">含占位符（如 <c>{0}</c>）的消息模板。</param>
+        /// <param name="args">占位符参数，按顺序替换；传 Exception 时请改用 <see cref="WriteFatal(string, Exception)"/> 以保留堆栈。</param>
         public static void WriteFatal(string msg, params object[] args)
         {
             nLogger.Fatal(msg, args);

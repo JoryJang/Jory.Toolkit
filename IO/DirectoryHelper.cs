@@ -7,6 +7,10 @@ using System.Threading.Tasks;
 
 namespace Jory.Common
 {
+    /// <summary>
+    /// 目录与文件操作辅助类，封装 System.IO 的常用判定、枚举、创建、复制、移动与删除。
+    /// 多数方法接收绝对路径，不做相对路径解析。
+    /// </summary>
     public class DirectoryHelper
     {
         #region 检测指定目录是否存在

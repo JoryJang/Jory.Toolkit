@@ -8,6 +8,10 @@ using System.Web;
 
 namespace Jory.Common
 {
+    /// <summary>
+    /// 文件与目录操作辅助类。文本读写统一使用 UTF-8 无 BOM，读取时按「BOM -> 严格 UTF-8 -> 系统 ANSI」顺序探测编码。
+    /// 其中 <see cref="Write_Txt"/> / <see cref="Read_Txt"/> 依赖 <c>HttpContext.Current</c>，仅适用于 ASP.NET 宿主。
+    /// </summary>
     public class FileHelper
     {
         #region 编码常量
@@ -48,6 +52,15 @@ namespace Jory.Common
         #endregion
 
         #region 写文件
+        /// <summary>
+        /// 以 GB2312 编码把文本写入 <c>站点根\Precious\{FileName}.txt</c>，同名文件直接覆盖。
+        /// </summary>
+        /// <param name="FileName">不含扩展名的文件名，内部固定拼接 ".txt"。</param>
+        /// <param name="Content">写入内容，为 null 时写入空文件。</param>
+        /// <remarks>
+        /// 依赖 <c>HttpContext.Current</c>，在非 ASP.NET 上下文中会抛 NullReferenceException；
+        /// 写入异常被 catch 吞掉后仍会执行 sw.Close()，此时 <paramref name="Content"/> 实际未落盘且可能抛空引用。
+        /// </remarks>
         protected void Write_Txt(string FileName, string Content)
         {
             Encoding code = Encoding.GetEncoding("gb2312");
@@ -70,6 +83,12 @@ namespace Jory.Common
         #endregion
 
         #region 读文件
+        /// <summary>
+        /// 以 GB2312 编码读取 <c>站点根\Precious\{filename}.txt</c> 的全部文本。
+        /// </summary>
+        /// <param name="filename">不含扩展名的文件名，内部固定拼接 ".txt"。</param>
+        /// <returns>文件存在时返回全文；文件不存在或读取过程抛出异常时返回空串。</returns>
+        /// <remarks>依赖 <c>HttpContext.Current</c>；读取异常被吞掉后仍会执行 sr.Close()，可能抛空引用。</remarks>
         protected string Read_Txt(string filename)
         {
 
@@ -383,6 +402,10 @@ namespace Jory.Common
         #endregion
 
         #region 创建目录
+        /// <summary>
+        /// 文件不存在时创建空文件；已存在则不做任何操作，不截断原有内容。
+        /// </summary>
+        /// <param name="Path">文件的完整路径，父目录须已存在，否则抛 DirectoryNotFoundException。</param>
         public static void FileCreate(string Path)
         {
             FileInfo CreateFile = new FileInfo(Path); //创建文件 
