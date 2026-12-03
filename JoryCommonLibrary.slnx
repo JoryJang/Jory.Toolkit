@@ -1,5 +1,5 @@
 <Solution>
-  <Project Path="../Jory.CommonDemo/Jory.CommonDemo.csproj" Id="e19e41af-7ea8-4781-b6f9-b0ccfd36332e" />
+  <Project Path="Jory.CommonDemo/Jory.CommonDemo.csproj" Id="e19e41af-7ea8-4781-b6f9-b0ccfd36332e" />
   <Project Path="JoryCommonLibrary.csproj" />
   <Project Path="JoryCommuication/Jory.Communication.csproj" Id="20f0d6d9-61af-4c6b-837b-3b25612aeb5a" />
   <Project Path="Tests\Communication.Tests\Jory.Communication.Tests.csproj" Id="7c1e4a22-9d3b-4c58-8e11-5a6f0b2d7c31" />

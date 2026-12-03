@@ -498,6 +498,12 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>
+        /// 
+        /// </summary>
+        /// <param name="socket"></param>
+        /// <param name="local"></param>
+        /// <returns></returns>
         private static EndPoint GetEndPoint(Socket socket, bool local)
         {
             try

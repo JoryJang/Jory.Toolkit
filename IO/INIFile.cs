@@ -45,6 +45,44 @@ namespace Jory.Common
         #endregion Win32 API (P/Invoke)
 
 
+        #region 编码常量
+
+        /// <summary>
+        /// 多字符串枚举缓冲区初始字节数
+        /// </summary>
+        private const int ListBufferSize = 4096;
+
+        /// <summary>
+        /// 多字符串枚举缓冲区上限，达到上限仍不足则按截断结果返回
+        /// </summary>
+        private const int MaxListBufferSize = 1 << 20;
+
+        /// <summary>
+        /// 与 WritePrivateProfileString 的 ANSI 写入保持一致：系统 ANSI 代码页（中文环境为 GB2312/936）
+        /// </summary>
+        private static readonly Encoding AnsiEncoding = ResolveAnsiEncoding();
+
+        /// <summary>
+        /// 解析系统 ANSI 代码页；.NET Core 未注册 CodePages 提供程序时回退 Encoding.Default
+        /// </summary>
+        private static Encoding ResolveAnsiEncoding()
+        {
+            try
+            {
+                return Encoding.GetEncoding(GetACP());
+            }
+            catch (Exception)
+            {
+                return Encoding.Default;
+            }
+        }
+
+        [DllImport("kernel32")]
+        private static extern int GetACP();
+
+        #endregion 编码常量
+
+
         #region 基础读写
 
         /// <summary>
@@ -139,13 +177,32 @@ namespace Jory.Common
 
         /// <summary>
         /// 读取段名或键名列表（section 与 key 同时为 null 时取所有段名；key 为 null 时取指定段下所有键名）。
-        /// 返回结果以 '\0' 分隔、双 '\0' 结尾，这里拆分为字符串数组。
+        /// 返回结果以 '\0' 分隔、双 '\0' 结尾。
         /// </summary>
-        private string[] GetProfileStringList(string section, string key, int bufferSize = 65536)
+        /// <param name="section">分组节点；null 表示不限定段</param>
+        /// <param name="key">关键字；null 表示枚举名称而非取值</param>
+        /// <param name="bufferSize">初始缓冲区字节数；不足时按 2 倍递增，直至 MaxListBufferSize</param>
+        /// <returns>名称数组，无结果时为空数组</returns>
+        private string[] GetProfileStringList(string section, string key, int bufferSize = ListBufferSize)
         {
-            StringBuilder temp = new StringBuilder(bufferSize);
-            GetPrivateProfileString(section, key, null, temp, bufferSize, path);
-            return temp.ToString().Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            int size = bufferSize <= 0 ? ListBufferSize : bufferSize;
+            while (true)
+            {
+                // 必须使用 byte[] 缓冲：StringBuilder 封送会在首个 '\0' 处截断，只能取回第一个名称
+                byte[] buffer = new byte[size];
+                int length = GetPrivateProfileString(section, key, null, buffer, size, path);
+
+                if (length <= 0) return new string[0];
+                // 返回值不含结尾 NUL；截断时返回值贴近缓冲长度，此时放大缓冲重取
+                if (length >= size - 2 && size < MaxListBufferSize)
+                {
+                    size = Math.Min(size * 2, MaxListBufferSize);
+                    continue;
+                }
+
+                return AnsiEncoding.GetString(buffer, 0, Math.Min(length, size))
+                    .Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+            }
         }
 
         /// <summary>
@@ -168,24 +225,24 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 判断指定段是否存在
+        /// 判断指定段是否存在（名称比较不区分大小写，与 Win32 API 一致）
         /// </summary>
         /// <param name="section">分组节点</param>
         /// <returns>存在返回 true</returns>
         public bool IsSectionExists(string section)
         {
-            return GetSectionNames().Contains(section);
+            return GetSectionNames().Any(s => string.Equals(s, section, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>
-        /// 判断指定段下是否存在某个键
+        /// 判断指定段下是否存在某个键（名称比较不区分大小写，与 Win32 API 一致）
         /// </summary>
         /// <param name="section">分组节点</param>
         /// <param name="key">关键字</param>
         /// <returns>存在返回 true</returns>
         public bool IsKeyExists(string section, string key)
         {
-            return GetKeys(section).Contains(key);
+            return GetKeys(section).Any(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase));
         }
 
         /// <summary>

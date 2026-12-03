@@ -10,6 +10,43 @@ namespace Jory.Common
 {
     public class FileHelper
     {
+        #region 编码常量
+
+        /// <summary>
+        /// 文本写入编码：UTF-8 无 BOM，追加写入时不会在文件中部重复写入 BOM
+        /// </summary>
+        private static readonly Encoding TextEncoding = new UTF8Encoding(false);
+
+        /// <summary>
+        /// 严格 UTF-8 解码器：遇到非法字节序列抛出 DecoderFallbackException，用于区分 UTF-8 与遗留 ANSI 文本
+        /// </summary>
+        private static readonly Encoding StrictUtf8Encoding = new UTF8Encoding(false, true);
+
+        /// <summary>
+        /// 系统 ANSI 代码页（中文环境为 GB2312/936），用于读取无 BOM 且非 UTF-8 的存量文件
+        /// </summary>
+        private static readonly Encoding AnsiEncoding = ResolveAnsiEncoding();
+
+        /// <summary>
+        /// 解析系统 ANSI 代码页；.NET Core 未注册 CodePages 提供程序时回退 Encoding.Default
+        /// </summary>
+        private static Encoding ResolveAnsiEncoding()
+        {
+            try
+            {
+                return Encoding.GetEncoding(GetACP());
+            }
+            catch (Exception)
+            {
+                return Encoding.Default;
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32")]
+        private static extern int GetACP();
+
+        #endregion
+
         #region 写文件
         protected void Write_Txt(string FileName, string Content)
         {
@@ -95,25 +132,57 @@ namespace Jory.Common
          *           Jory.Common.FileHelper.WriteFile(Path,Strings);
         *****************************************/
         /// <summary>
-        /// 写文件
+        /// 写文件：文件不存在时创建，按行追加写入（UTF-8 无 BOM）
         /// </summary>
         /// <param name="Path">文件路径</param>
         /// <param name="Strings">文件内容</param>
         public static void WriteFile(string Path, string Strings)
         {
+            WriteFile(Path, Strings, true, TextEncoding);
+        }
 
-            if (!System.IO.File.Exists(Path))
+        /// <summary>
+        /// 写文件
+        /// </summary>
+        /// <param name="Path">文件路径</param>
+        /// <param name="Strings">文件内容</param>
+        /// <param name="append">true 追加；false 覆盖</param>
+        public static void WriteFile(string Path, string Strings, bool append)
+        {
+            WriteFile(Path, Strings, append, TextEncoding);
+        }
+
+        /// <summary>
+        /// 写文件，指定编码
+        /// </summary>
+        /// <param name="Path">文件路径</param>
+        /// <param name="Strings">文件内容</param>
+        /// <param name="append">true 追加；false 覆盖</param>
+        /// <param name="encoding">写入编码；null 时使用 UTF-8 无 BOM</param>
+        public static void WriteFile(string Path, string Strings, bool append, Encoding encoding)
+        {
+            if (Path == null) throw new ArgumentNullException("Path");
+            if (encoding == null) encoding = TextEncoding;
+
+            long existingLength = -1;
+            if (append && System.IO.File.Exists(Path))
             {
-                System.IO.FileStream f = System.IO.File.Create(Path);
-                f.Close();
-                f.Dispose();
+                existingLength = new System.IO.FileInfo(Path).Length;
             }
-            System.IO.StreamWriter f2 = new System.IO.StreamWriter(Path, true, System.Text.Encoding.UTF8);
-            f2.WriteLine(Strings);
-            f2.Close();
-            f2.Dispose();
 
+            FileMode mode = append ? FileMode.Append : FileMode.Create;
+            using (var stream = new System.IO.FileStream(Path, mode, System.IO.FileAccess.Write, System.IO.FileShare.Read))
+            {
+                // 仅在新建或空文件时写入前导码，避免追加时 BOM 出现在文件中部
+                if (append == false || existingLength <= 0)
+                {
+                    byte[] preamble = encoding.GetPreamble();
+                    if (preamble.Length > 0) stream.Write(preamble, 0, preamble.Length);
+                }
 
+                byte[] body = encoding.GetBytes((Strings ?? string.Empty) + Environment.NewLine);
+                stream.Write(body, 0, body.Length);
+            }
         }
         #endregion
 
@@ -127,24 +196,72 @@ namespace Jory.Common
          *           string s = Jory.Common.FileHelper.ReadFile(Path);
         *****************************************/
         /// <summary>
-        /// 读文件
+        /// 读文件：按 BOM 判定编码；无 BOM 时先按严格 UTF-8 解码，失败则回退系统 ANSI（GB2312），兼容存量文件
         /// </summary>
         /// <param name="Path">文件路径</param>
-        /// <returns></returns>
+        /// <returns>文件内容；文件不存在时返回“不存在相应的目录”</returns>
         public static string ReadFile(string Path)
         {
-            string s = "";
             if (!System.IO.File.Exists(Path))
-                s = "不存在相应的目录";
-            else
+                return "不存在相应的目录";
+
+            return DecodeText(System.IO.File.ReadAllBytes(Path));
+        }
+
+        /// <summary>
+        /// 读文件，指定编码（忽略 BOM 自动判定）
+        /// </summary>
+        /// <param name="Path">文件路径</param>
+        /// <param name="encoding">解码编码；null 时自动判定</param>
+        /// <returns>文件内容；文件不存在时返回“不存在相应的目录”</returns>
+        public static string ReadFile(string Path, Encoding encoding)
+        {
+            if (encoding == null) return ReadFile(Path);
+            if (!System.IO.File.Exists(Path))
+                return "不存在相应的目录";
+
+            byte[] bytes = System.IO.File.ReadAllBytes(Path);
+            byte[] preamble = encoding.GetPreamble();
+            int offset = 0;
+            if (preamble.Length > 0 && bytes.Length >= preamble.Length)
             {
-                StreamReader f2 = new StreamReader(Path, System.Text.Encoding.GetEncoding("gb2312"));
-                s = f2.ReadToEnd();
-                f2.Close();
-                f2.Dispose();
+                bool matched = true;
+                for (int i = 0; i < preamble.Length; i++)
+                {
+                    if (bytes[i] != preamble[i]) { matched = false; break; }
+                }
+                if (matched) offset = preamble.Length;
             }
 
-            return s;
+            return encoding.GetString(bytes, offset, bytes.Length - offset);
+        }
+
+        /// <summary>
+        /// 解码文本字节：BOM 优先，其次严格 UTF-8，最后回退 ANSI
+        /// </summary>
+        /// <param name="bytes">原始字节</param>
+        /// <returns>解码后的文本</returns>
+        private static string DecodeText(byte[] bytes)
+        {
+            if (bytes == null || bytes.Length == 0) return string.Empty;
+
+            if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+                return Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+
+            if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+                return Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+
+            if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+                return Encoding.BigEndianUnicode.GetString(bytes, 2, bytes.Length - 2);
+
+            try
+            {
+                return StrictUtf8Encoding.GetString(bytes);
+            }
+            catch (DecoderFallbackException)
+            {
+                return AnsiEncoding.GetString(bytes);
+            }
         }
         #endregion
 
@@ -159,17 +276,13 @@ namespace Jory.Common
          *           Jory.Common.FileHelper.FileAdd(Path, Strings);
         *****************************************/
         /// <summary>
-        /// 追加文件
+        /// 追加文件（不追加换行，UTF-8 无 BOM）
         /// </summary>
         /// <param name="Path">文件路径</param>
         /// <param name="strings">内容</param>
         public static void FileAdd(string Path, string strings)
         {
-            StreamWriter sw = File.AppendText(Path);
-            sw.Write(strings);
-            sw.Flush();
-            sw.Close();
-            sw.Dispose();
+            System.IO.File.AppendAllText(Path, strings, TextEncoding);
         }
         #endregion
 
