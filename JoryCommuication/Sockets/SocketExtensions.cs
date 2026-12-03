@@ -17,6 +17,8 @@ namespace Jory.Communication.Sockets
         /// <param name="enable">是否启用保活</param>
         /// <param name="keepAliveTime">首次探测前的空闲时间（毫秒）</param>
         /// <param name="keepAliveInterval">探测间隔（毫秒）</param>
+        /// <returns>保活开关设置成功为 true；平台不支持探测参数时仍返回 true，仅记录警告</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="socket"/> 为 null</exception>
         public static bool SetKeepAlive(this Socket socket, bool enable, int keepAliveTime, int keepAliveInterval)
         {
             if (socket == null) throw new ArgumentNullException(nameof(socket));
@@ -56,6 +58,10 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>设置 Nagle 算法开关，返回是否设置成功</summary>
+        /// <param name="socket">目标 Socket</param>
+        /// <param name="noDelay">为 true 时禁用 Nagle，小包立即发送</param>
+        /// <returns>设置成功为 true；Socket 已关闭等异常时返回 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="socket"/> 为 null</exception>
         public static bool SetNoDelay(this Socket socket, bool noDelay)
         {
             if (socket == null) throw new ArgumentNullException(nameof(socket));
@@ -73,6 +79,11 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>设置收发缓冲区尺寸，传 0 表示保持系统默认</summary>
+        /// <param name="socket">目标 Socket</param>
+        /// <param name="receiveBufferSize">接收缓冲区字节数，小于等于 0 时不改动</param>
+        /// <param name="sendBufferSize">发送缓冲区字节数，小于等于 0 时不改动</param>
+        /// <returns>全部设置成功为 true；任一设置抛异常时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="socket"/> 为 null</exception>
         public static bool SetBufferSizes(this Socket socket, int receiveBufferSize, int sendBufferSize)
         {
             if (socket == null) throw new ArgumentNullException(nameof(socket));

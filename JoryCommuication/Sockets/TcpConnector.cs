@@ -12,22 +12,46 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class TcpConnector : IDisposable
     {
+        /// <summary>空闲状态，可接受新的 BeginConnect</summary>
         private const int StateIdle = 0;
+
+        /// <summary>连接中状态，此时 BeginConnect 直接返回</summary>
         private const int StateConnecting = 1;
 
+        /// <summary>保护端点、尝试次数、退避延迟与停止标记的同步对象</summary>
         private readonly object _sync = new object();
+
+        /// <summary>复用的连接参数对象，一次只承载一个在途连接尝试</summary>
         private readonly SocketAsyncEventArgs _connectArgs;
+
+        /// <summary>重连退避定时器，单次触发，回调为 OnRetryTimer</summary>
         private readonly Timer _retryTimer;
+
+        /// <summary>连接超时定时器，单次触发，回调为 OnTimeoutTimer</summary>
         private readonly Timer _timeoutTimer;
 
+        /// <summary>目标端点，Start 时写入，退避重连沿用同一值</summary>
         private EndPoint _endPoint;
+
+        /// <summary>当前连接轮次的尝试序号，从 1 开始，成功后归零</summary>
         private int _attempt;
+
+        /// <summary>下次重连延迟毫秒，每失败一次翻倍并封顶于 MaxRetryDelay</summary>
         private int _currentDelay;
+
+        /// <summary>连接状态，取值 StateIdle 或 StateConnecting</summary>
         private int _state;
+
+        /// <summary>停止标记，为 true 时不再发起连接与重连</summary>
         private bool _stopped = true;
+
+        /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
+
+        /// <summary>当前连接结果的所有权是否已转移，为 true 时 Dispose 不关闭该 Socket</summary>
         private volatile bool _socketHandedOff;
 
+        /// <summary>创建连接器并初始化两个定时器</summary>
         public TcpConnector()
         {
             _connectArgs = new SocketAsyncEventArgs();
@@ -48,6 +72,7 @@ namespace Jory.Communication.Sockets
         /// <summary>是否在连接失败后自动重试</summary>
         public bool AutoReconnect { get; set; } = true;
 
+        /// <summary>是否有连接尝试正在进行</summary>
         public bool IsConnecting => Volatile.Read(ref _state) == StateConnecting;
 
         /// <summary>连接成功，参数为新建立连接的 Socket（所有权转交订阅者）</summary>
@@ -65,6 +90,9 @@ namespace Jory.Communication.Sockets
         /// <summary>
         /// 开始连接。已在连接中时忽略；连接成功后需再次调用才能发起新连接。
         /// </summary>
+        /// <param name="endPoint">目标端点</param>
+        /// <exception cref="ArgumentNullException"><paramref name="endPoint"/> 为 null</exception>
+        /// <exception cref="ObjectDisposedException">实例已释放</exception>
         public void Start(EndPoint endPoint)
         {
             if (endPoint == null) throw new ArgumentNullException(nameof(endPoint));
@@ -96,6 +124,7 @@ namespace Jory.Communication.Sockets
             CancelPendingConnect();
         }
 
+        /// <summary>停止连接、取消在途操作并释放参数对象，重复调用无副作用</summary>
         public void Dispose()
         {
             lock (_sync)
@@ -126,6 +155,9 @@ namespace Jory.Communication.Sockets
             _timeoutTimer.Dispose();
         }
 
+        /// <summary>
+        /// 发起一次连接尝试。已在连接中或已停止时直接返回；启动超时定时器后提交异步连接。
+        /// </summary>
         private void BeginConnect()
         {
             EndPoint endPoint;
@@ -163,6 +195,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>连接完成回调，停止超时计时后进入统一结果处理</summary>
+        /// <param name="sender">连接参数对象</param>
+        /// <param name="args">已完成的连接参数对象</param>
         private void OnConnectCompleted(object sender, SocketAsyncEventArgs args)
         {
             TryStopTimer(_timeoutTimer);
@@ -176,6 +211,11 @@ namespace Jory.Communication.Sockets
             HandleCompleted(attempt);
         }
 
+        /// <summary>
+        /// 统一处理连接结果：成功则交出 Socket 所有权，失败则关闭 Socket 并进入退避。
+        /// 处理时先置所有权标记，避免 Dispose 与回调并发时重复关闭。
+        /// </summary>
+        /// <param name="attempt">本次尝试序号</param>
         private void HandleCompleted(int attempt)
         {
             Socket socket = _connectArgs.ConnectSocket;
@@ -212,6 +252,14 @@ namespace Jory.Communication.Sockets
             HandleFailure(endPoint, error, null, attempt);
         }
 
+        /// <summary>
+        /// 失败处理：状态复位、上报失败与异常，按指数退避安排下一次尝试。
+        /// 退避延迟为 0 时立即重试；已停止或关闭自动重连时不再安排。
+        /// </summary>
+        /// <param name="endPoint">目标端点</param>
+        /// <param name="error">套接字错误码</param>
+        /// <param name="exception">非套接字类异常，无则为 null</param>
+        /// <param name="attempt">本次尝试序号</param>
         private void HandleFailure(EndPoint endPoint, SocketError error, Exception exception, int attempt)
         {
             Interlocked.Exchange(ref _state, StateIdle);
@@ -240,12 +288,16 @@ namespace Jory.Communication.Sockets
             RaiseRetryScheduled(endPoint, attempt, delay);
         }
 
+        /// <summary>退避定时器回调，到达时间后发起下一次尝试</summary>
+        /// <param name="state">未使用</param>
         private void OnRetryTimer(object state)
         {
             if (Volatile.Read(ref _disposed) != 0) return;
             BeginConnect();
         }
 
+        /// <summary>超时定时器回调，取消挂起的连接操作，使完成回调以失败状态返回</summary>
+        /// <param name="state">未使用</param>
         private void OnTimeoutTimer(object state)
         {
             try
@@ -258,6 +310,7 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>取消在途连接；以 RemoteEndPoint 非空判定确实存在挂起操作</summary>
         private void CancelPendingConnect()
         {
             try
@@ -271,6 +324,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>尝试停止定时器，定时器已释放时忽略异常</summary>
+        /// <param name="timer">目标定时器</param>
         private static void TryStopTimer(Timer timer)
         {
             try
@@ -282,6 +337,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>关闭套接字，异常降级为警告</summary>
+        /// <param name="socket">待关闭套接字，为 null 时忽略</param>
         private static void CloseSocket(Socket socket)
         {
             if (socket == null) return;
@@ -296,6 +353,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发连接成功事件；无订阅者时直接关闭 Socket，避免句柄泄漏</summary>
+        /// <param name="socket">已连接的套接字</param>
+        /// <param name="endPoint">目标端点</param>
         private void RaiseConnected(Socket socket, EndPoint endPoint)
         {
             var handler = Connected;
@@ -316,6 +376,10 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发连接失败事件；无订阅者时降级为警告日志</summary>
+        /// <param name="endPoint">目标端点</param>
+        /// <param name="error">套接字错误码</param>
+        /// <param name="attempt">本次尝试序号</param>
         private void RaiseConnectFailed(EndPoint endPoint, SocketError error, int attempt)
         {
             var handler = ConnectFailed;
@@ -335,6 +399,10 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发重连计划事件，回调异常仅写错误日志</summary>
+        /// <param name="endPoint">目标端点</param>
+        /// <param name="attempt">已尝试次数</param>
+        /// <param name="delay">下次重连延迟毫秒</param>
         private void RaiseRetryScheduled(EndPoint endPoint, int attempt, int delay)
         {
             var handler = RetryScheduled;
@@ -350,6 +418,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发连接异常事件；无订阅者时降级为警告日志</summary>
+        /// <param name="endPoint">目标端点</param>
+        /// <param name="exception">待上报异常</param>
         private void RaiseConnectError(EndPoint endPoint, Exception exception)
         {
             var handler = ConnectError;

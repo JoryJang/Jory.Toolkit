@@ -13,25 +13,52 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public class TcpSession : IDisposable, ISocketOperationOwner
     {
+        /// <summary>单次接收申请缓冲区的默认字节数</summary>
         public const int DefaultReceiveBufferSize = 8192;
 
+        /// <summary>会话独占的已连接套接字，关闭与释放由本类负责</summary>
         private readonly Socket _socket;
+
+        /// <summary>接收参数对象来源；_ownsPool 为 true 时由本类释放</summary>
         private readonly SocketAsyncEventArgsPool _pool;
+
+        /// <summary>是否由本类创建 _pool，决定 Dispose 时是否释放该池</summary>
         private readonly bool _ownsPool;
+
+        /// <summary>分包器，可为 null；生命周期由调用方持有，本类不释放</summary>
         private readonly IPacketReader _packetReader;
+
+        /// <summary>单次接收申请字节数，构造时校验为正数</summary>
         private readonly int _receiveBufferSize;
 
+        /// <summary>保护发送队列与当前发送块状态的同步对象</summary>
         private readonly object _sendSync = new object();
+
+        /// <summary>待发送负载队列，入队时已拷贝，出队顺序即发送顺序</summary>
         private readonly Queue<byte[]> _sendQueue = new Queue<byte[]>();
+
+        /// <summary>发送专用参数对象，全程复用，避免每包新建</summary>
         private readonly SocketAsyncEventArgs _sendArgs;
 
+        /// <summary>正在发送的负载，null 表示需要从队列取下一块</summary>
         private byte[] _sendingBuffer;
+
+        /// <summary>_sendingBuffer 中已确认发出的字节数，用于续发部分发送的剩余部分</summary>
         private int _sendingOffset;
+
+        /// <summary>发送循环运行标记，true 表示已有线程在驱动 SendLoop</summary>
         private bool _sending;
+
+        /// <summary>发送在途标记，1 表示已提交 SendAsync 尚未回调完成</summary>
         private int _sendInFlight;
 
+        /// <summary>接收循环运行标记，1 表示已有在途 ReceiveAsync 或正在接收循环内</summary>
         private int _receiveActive;
+
+        /// <summary>关闭标记，0 为未关闭、1 为已关闭；置位后收发均拒绝新操作</summary>
         private int _closed;
+
+        /// <summary>释放标记，0 为未释放、1 为已释放</summary>
         private int _disposed;
 
         /// <param name="socket">已连接的 Socket，所有权转移给会话</param>
@@ -39,6 +66,8 @@ namespace Jory.Communication.Sockets
         /// <param name="packetReader">分包器；由调用方持有生命周期，会话不释放</param>
         /// <param name="receiveBufferSize">单次接收缓冲区字节数</param>
         /// <param name="noDelay">是否禁用 Nagle 算法（关闭后小包可立即发出，代价是增加报文头开销）</param>
+        /// <exception cref="ArgumentNullException"><paramref name="socket"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="receiveBufferSize"/> 小于等于 0</exception>
         public TcpSession(
             Socket socket,
             SocketAsyncEventArgsPool pool = null,
@@ -74,8 +103,10 @@ namespace Jory.Communication.Sockets
         /// <summary>底层 Socket，仅用于查询选项等高级场景，不应用于收发</summary>
         public Socket Socket => _socket;
 
+        /// <summary>对端地址；套接字已断开导致查询失败时为 null</summary>
         public EndPoint RemoteEndPoint { get; private set; }
 
+        /// <summary>本端地址；查询失败时为 null</summary>
         public EndPoint LocalEndPoint { get; private set; }
 
         /// <summary>最后一次收发成功的 UTC 时间</summary>
@@ -84,6 +115,7 @@ namespace Jory.Communication.Sockets
         /// <summary>分包器，未设置时为 null，此时只触发 <see cref="DataReceived"/></summary>
         public IPacketReader PacketReader => _packetReader;
 
+        /// <summary>会话是否已关闭</summary>
         public bool IsClosed => Volatile.Read(ref _closed) != 0;
 
         /// <summary>待发送队列中的负载数量，不含正在发送的一块</summary>
@@ -92,6 +124,7 @@ namespace Jory.Communication.Sockets
             get { lock (_sendSync) { return _sendQueue.Count; } }
         }
 
+        /// <summary>调用方附加的业务数据，会话关闭时不释放其异常处理责任</summary>
         public object Tag { get; set; }
 
         /// <summary>收到原始数据块（按实际接收长度拷贝）时触发</summary>
@@ -116,6 +149,10 @@ namespace Jory.Communication.Sockets
             ReceiveLoop();
         }
 
+        /// <summary>发送整段字节</summary>
+        /// <param name="data">待发送数据，不可为 null</param>
+        /// <returns>已入队为 true；会话已关闭或数据为空时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
         public bool Send(byte[] data)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -125,6 +162,13 @@ namespace Jory.Communication.Sockets
         /// <summary>
         /// 入队发送并在当前线程驱动发送循环。数据被拷贝，调用方可立即复用缓冲区。
         /// </summary>
+        /// <param name="data">源缓冲区</param>
+        /// <param name="offset">起始偏移</param>
+        /// <param name="count">发送字节数</param>
+        /// <returns>已入队为 true；count 为 0 或会话已关闭时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 或 <paramref name="count"/> 越界</exception>
+        /// <remarks>入队成功不代表已送达，投递失败通过 <see cref="Closed"/> 上报。</remarks>
         public bool Send(byte[] data, int offset, int count)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -148,17 +192,21 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>主动关闭会话，关闭原因按 null 处理；重复调用无副作用</summary>
         public void Close()
         {
             CloseInternal(null);
         }
 
+        /// <summary>关闭会话并释放发送参数对象、自有缓冲区池</summary>
         public void Dispose()
         {
             Dispose(true);
             GC.SuppressFinalize(this);
         }
 
+        /// <summary>释放实现，非托管资源随 Socket 关闭一并回收</summary>
+        /// <param name="disposing">为 true 表示由 Dispose 调用；false 时不做处理</param>
         protected virtual void Dispose(bool disposing)
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -189,17 +237,24 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>数据块回调入口，子类可拦截</summary>
+        /// <param name="data">本次接收的数据副本</param>
         protected virtual void OnDataReceived(byte[] data)
         {
             DataReceived?.Invoke(this, data);
         }
 
         /// <summary>完整包回调入口，子类可拦截</summary>
+        /// <param name="packets">分包器本次解析出的完整包</param>
         protected virtual void OnPacketsReceived(IList<byte[]> packets)
         {
             PacketsReceived?.Invoke(this, packets);
         }
 
+        /// <summary>
+        /// 接收完成回调：处理数据后决定是否继续接收。
+        /// 非 Receive 操作（如会话池误用）直接归还参数，不再续接接收。
+        /// </summary>
+        /// <param name="args">已完成的接收参数对象</param>
         void ISocketOperationOwner.OnSocketOperationCompleted(SocketAsyncEventArgs args)
         {
             if (args.LastOperation != SocketAsyncOperation.Receive)
@@ -220,6 +275,10 @@ namespace Jory.Communication.Sockets
             ReceiveLoop();
         }
 
+        /// <summary>
+        /// 接收驱动循环：租赁参数、提交 ReceiveAsync，同步完成则就地处理并继续。
+        /// 异步挂起时退出循环，由完成回调续接，从而保证同一时刻只有一个在途接收。
+        /// </summary>
         private void ReceiveLoop()
         {
             while (!IsClosed)
@@ -255,6 +314,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>处理一次接收结果：错误与非零字节数判定、更新活动时间、分发原始数据与完整包</summary>
+        /// <param name="args">已完成的接收参数对象</param>
+        /// <returns>会话可继续接收时为 true；已关闭或出错返回 false</returns>
         private bool ProcessReceive(SocketAsyncEventArgs args)
         {
             if (args.SocketError != SocketError.Success)
@@ -295,6 +357,10 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>
+        /// 发送驱动循环：取队首负载，从已发送偏移处提交 SendAsync。
+        /// 异步挂起时退出，由 OnSendCompleted 续接；保持单在途发送以保证顺序。
+        /// </summary>
         private void SendLoop()
         {
             while (true)
@@ -349,6 +415,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>发送完成回调，清除在途标记后续接发送循环</summary>
+        /// <param name="sender">发送参数对象</param>
+        /// <param name="args">已完成的发送参数对象</param>
         private void OnSendCompleted(object sender, SocketAsyncEventArgs args)
         {
             Volatile.Write(ref _sendInFlight, 0);
@@ -359,6 +428,8 @@ namespace Jory.Communication.Sockets
             SendLoop();
         }
 
+        /// <summary>处理一次发送结果：推进已发送偏移，整块发完则释放当前块以便取下一块</summary>
+        /// <returns>可继续发送时为 true；出错已关闭返回 false</returns>
         private bool ProcessSend()
         {
             if (_sendArgs.SocketError != SocketError.Success)
@@ -389,6 +460,11 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>
+        /// 关闭会话并清理发送队列，仅在首次调用时生效。
+        /// Shutdown 与 Close 的异常均被吞掉或降级为警告，保证 Closed 事件最终触发一次。
+        /// </summary>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void CloseInternal(Exception reason)
         {
             if (Interlocked.Exchange(ref _closed, 1) != 0) return;
@@ -420,6 +496,7 @@ namespace Jory.Communication.Sockets
             RaiseClosed(reason);
         }
 
+        /// <summary>清空待发送队列并复位当前发送块状态，调用方需持有 _sendSync</summary>
         private void ResetSendState()
         {
             _sendQueue.Clear();
@@ -428,6 +505,8 @@ namespace Jory.Communication.Sockets
             _sending = false;
         }
 
+        /// <summary>触发数据块事件，订阅者异常转投 Error 事件</summary>
+        /// <param name="data">本次接收的数据副本</param>
         private void RaiseDataReceived(byte[] data)
         {
             try
@@ -440,6 +519,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发完整包事件，订阅者异常转投 Error 事件</summary>
+        /// <param name="packets">本次解析出的完整包</param>
         private void RaisePacketsReceived(IList<byte[]> packets)
         {
             try
@@ -452,6 +533,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发关闭事件，回调自身异常仅写错误日志</summary>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void RaiseClosed(Exception reason)
         {
             var handler = Closed;
@@ -467,6 +550,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发错误事件；无订阅者时降级为警告日志</summary>
+        /// <param name="ex">待上报异常</param>
         private void RaiseError(Exception ex)
         {
             var handler = Error;
@@ -486,6 +571,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>应用 Nagle 开关，失败仅记录警告而不中断会话建立</summary>
+        /// <param name="noDelay">为 true 时禁用 Nagle</param>
         private void ApplySocketOptions(bool noDelay)
         {
             try
@@ -499,11 +586,11 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>
-        /// 
+        /// 查询套接字端点，套接字已关闭或未连接时返回 null 而不抛异常。
         /// </summary>
-        /// <param name="socket"></param>
-        /// <param name="local"></param>
-        /// <returns></returns>
+        /// <param name="socket">目标套接字</param>
+        /// <param name="local">为 true 取本端地址，为 false 取对端地址</param>
+        /// <returns>对应端点；查询失败返回 null</returns>
         private static EndPoint GetEndPoint(Socket socket, bool local)
         {
             try

@@ -16,7 +16,10 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class UdpEndpoint : IDisposable
     {
+        /// <summary>单次接收缓冲区默认字节数</summary>
         public const int DefaultReceiveBufferSize = 8192;
+
+        /// <summary>发送队列默认积压上限</summary>
         public const int DefaultMaxPendingSendCount = 1024;
 
         /// <summary>单次 UDP 负载上限（IPv4 65507 字节）</summary>
@@ -25,30 +28,65 @@ namespace Jory.Communication.Sockets
         /// <summary>连续接收失败达到该次数后关闭端点，避免错误风暴下空转</summary>
         private const int MaxConsecutiveReceiveFailures = 16;
 
+        /// <summary>保护发送队列、当前发送项与套接字引用的同步对象</summary>
         private readonly object _sync = new object();
+
+        /// <summary>待发送数据报队列，入队时负载已拷贝</summary>
         private readonly Queue<SendItem> _sendQueue = new Queue<SendItem>();
+
+        /// <summary>发送专用参数对象，全程复用；连接与未连接模式分别用于 SendAsync 与 SendToAsync</summary>
         private readonly SocketAsyncEventArgs _sendArgs;
 
+        /// <summary>接收缓冲区对象池，首次 Open 时按接收缓冲区大小创建，Close 后保留复用</summary>
         private SocketAsyncEventArgsPool _pool;
+
+        /// <summary>已绑定的 UDP 套接字，Close 后置空</summary>
         private Socket _socket;
+
+        /// <summary>Connect 设置的固定远端，未连接时为 null</summary>
         private EndPoint _remoteEndPoint;
+
+        /// <summary>本次 Open 的接收 owner，用于识别上一次打开产生的残留完成回调</summary>
         private ReceiveOwner _receiveOwner;
+
+        /// <summary>正在发送的数据报，null 表示需要从队列取下一项</summary>
         private SendItem _currentSend;
 
+        /// <summary>接收循环运行标记，1 表示已在接收循环内</summary>
         private int _receiveActive;
+
+        /// <summary>发送循环运行标记，1 表示已有线程在驱动 SendLoop</summary>
         private int _sendActive;
+
+        /// <summary>发送在途标记，1 表示已提交发送尚未回调完成</summary>
         private int _sendInFlight;
+
+        /// <summary>连续接收失败次数，成功接收一次即归零</summary>
         private int _receiveFailureCount;
+
+        /// <summary>最后收发成功时刻的 UTC Ticks，经 Interlocked 访问</summary>
         private long _lastActiveTicks;
+
+        /// <summary>关闭标记，1 为已关闭（构造即为关闭态）、0 为已打开</summary>
         private int _closed = 1;
+
+        /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
 
+        /// <summary>单次接收缓冲区字节数，取值由属性校验为正数</summary>
         private int _receiveBufferSize = DefaultReceiveBufferSize;
+
+        /// <summary>发送缓冲区字节数，0 表示保持系统默认</summary>
         private int _sendBufferSize;
+
+        /// <summary>IP 生存时间，0 表示保持系统默认</summary>
         private int _ttl;
+
+        /// <summary>发送队列积压上限，取值由属性校验为正数</summary>
         private int _maxPendingSendCount = DefaultMaxPendingSendCount;
 
         /// <param name="localEndPoint">本地绑定端点，端口传 0 由系统分配，Open 后从 <see cref="LocalEndPoint"/> 读取</param>
+        /// <exception cref="ArgumentNullException"><paramref name="localEndPoint"/> 为 null</exception>
         public UdpEndpoint(IPEndPoint localEndPoint)
         {
             if (localEndPoint == null) throw new ArgumentNullException(nameof(localEndPoint));
@@ -64,6 +102,10 @@ namespace Jory.Communication.Sockets
         {
         }
 
+        /// <summary>以指定地址与端口创建端点</summary>
+        /// <param name="address">本地绑定地址</param>
+        /// <param name="port">本地端口，0 由系统分配</param>
+        /// <exception cref="ArgumentNullException"><paramref name="address"/> 为 null</exception>
         public UdpEndpoint(IPAddress address, int port)
             : this(new IPEndPoint(address ?? throw new ArgumentNullException(nameof(address)), port))
         {
@@ -75,11 +117,14 @@ namespace Jory.Communication.Sockets
         /// <summary>已连接的固定远端，未连接时为 null</summary>
         public EndPoint RemoteEndPoint => Volatile.Read(ref _remoteEndPoint);
 
+        /// <summary>端点是否已打开（套接字已绑定）</summary>
         public bool IsOpen => Volatile.Read(ref _closed) == 0;
 
+        /// <summary>是否已通过 Connect 固定远端</summary>
         public bool IsConnected => RemoteEndPoint != null;
 
         /// <summary>单次接收缓冲区字节数；小于数据报长度会导致截断，需在 Open 之前设置</summary>
+        /// <exception cref="ArgumentOutOfRangeException">赋值小于 1</exception>
         public int ReceiveBufferSize
         {
             get { return _receiveBufferSize; }
@@ -91,6 +136,7 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>发送缓冲区字节数，0 表示保持系统默认</summary>
+        /// <exception cref="ArgumentOutOfRangeException">赋值为负数</exception>
         public int SendBufferSize
         {
             get { return _sendBufferSize; }
@@ -111,6 +157,7 @@ namespace Jory.Communication.Sockets
         public bool ExclusiveAddressUse { get; set; }
 
         /// <summary>IP 生存时间，0 表示保持系统默认</summary>
+        /// <exception cref="ArgumentOutOfRangeException">赋值超出 0 至 255</exception>
         public int Ttl
         {
             get { return _ttl; }
@@ -125,6 +172,7 @@ namespace Jory.Communication.Sockets
         public bool EnableMulticastLoopback { get; set; } = true;
 
         /// <summary>发送队列积压上限，超出后丢弃新数据报并触发 <see cref="SendFailed"/></summary>
+        /// <exception cref="ArgumentOutOfRangeException">赋值小于 1</exception>
         public int MaxPendingSendCount
         {
             get { return _maxPendingSendCount; }
@@ -144,6 +192,7 @@ namespace Jory.Communication.Sockets
             get { lock (_sync) { return _sendQueue.Count; } }
         }
 
+        /// <summary>调用方附加的业务数据</summary>
         public object Tag { get; set; }
 
         /// <summary>收到一个数据报时触发；空数据报同样触发</summary>
@@ -164,6 +213,8 @@ namespace Jory.Communication.Sockets
         /// <summary>
         /// 绑定本地端口并启动接收循环。重复调用无副作用；绑定失败抛出异常（端口占用、无权限等）。
         /// </summary>
+        /// <exception cref="ObjectDisposedException">实例已释放</exception>
+        /// <exception cref="SocketException">绑定失败</exception>
         public void Open()
         {
             if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
@@ -219,6 +270,10 @@ namespace Jory.Communication.Sockets
         /// 连接固定远端：此后 <see cref="Send(byte[])"/> 无需指定端点，且只接收该远端的数据报。
         /// 连接后不可发送到其他端点（Windows 返回 WSAEISCONN），需先 <see cref="Disconnect"/>。
         /// </summary>
+        /// <param name="remoteEndPoint">远端端点，须为 <see cref="IPEndPoint"/></param>
+        /// <exception cref="ArgumentNullException"><paramref name="remoteEndPoint"/> 为 null</exception>
+        /// <exception cref="ArgumentException"><paramref name="remoteEndPoint"/> 非 IPEndPoint</exception>
+        /// <exception cref="InvalidOperationException">端点尚未打开</exception>
         public void Connect(EndPoint remoteEndPoint)
         {
             if (remoteEndPoint == null) throw new ArgumentNullException(nameof(remoteEndPoint));
@@ -250,6 +305,7 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>加入组播组，使用系统默认网卡</summary>
+        /// <param name="groupAddress">组播地址</param>
         public void JoinMulticastGroup(IPAddress groupAddress)
         {
             JoinMulticastGroup(groupAddress, null);
@@ -257,6 +313,8 @@ namespace Jory.Communication.Sockets
 
         /// <param name="groupAddress">组播地址（IPv4 224.0.0.0/4，IPv6 ff00::/8）</param>
         /// <param name="localInterface">本地网卡地址，为 null 时用系统默认</param>
+        /// <exception cref="ArgumentNullException"><paramref name="groupAddress"/> 为 null</exception>
+        /// <exception cref="InvalidOperationException">端点尚未打开</exception>
         public void JoinMulticastGroup(IPAddress groupAddress, IPAddress localInterface)
         {
             if (groupAddress == null) throw new ArgumentNullException(nameof(groupAddress));
@@ -279,11 +337,17 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>退出组播组，参数须与加入时一致</summary>
+        /// <param name="groupAddress">组播地址</param>
         public void LeaveMulticastGroup(IPAddress groupAddress)
         {
             LeaveMulticastGroup(groupAddress, null);
         }
 
+        /// <summary>退出组播组，组播地址族决定使用 IP 还是 IPv6 组选项</summary>
+        /// <param name="groupAddress">组播地址</param>
+        /// <param name="localInterface">本地网卡地址，为 null 时用系统默认</param>
+        /// <exception cref="ArgumentNullException"><paramref name="groupAddress"/> 为 null</exception>
+        /// <exception cref="InvalidOperationException">端点尚未打开</exception>
         public void LeaveMulticastGroup(IPAddress groupAddress, IPAddress localInterface)
         {
             if (groupAddress == null) throw new ArgumentNullException(nameof(groupAddress));
@@ -305,6 +369,11 @@ namespace Jory.Communication.Sockets
             socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.DropMembership, ipv4Option);
         }
 
+        /// <summary>发送整段字节到已连接的固定远端</summary>
+        /// <param name="data">待发送负载，不可为 null</param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="InvalidOperationException">端点未连接固定远端</exception>
         public bool Send(byte[] data)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -312,6 +381,12 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>发送到已连接的固定远端</summary>
+        /// <param name="data">源缓冲区</param>
+        /// <param name="offset">起始偏移</param>
+        /// <param name="count">负载字节数</param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="InvalidOperationException">端点未连接固定远端</exception>
+        /// <exception cref="ArgumentOutOfRangeException">偏移或长度越界，或超过 <see cref="MaxDatagramSize"/></exception>
         public bool Send(byte[] data, int offset, int count)
         {
             EndPoint remote = RemoteEndPoint;
@@ -321,12 +396,25 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>发送到指定远端；数据被拷贝，调用方可立即复用缓冲区</summary>
+        /// <param name="data">待发送负载，不可为 null</param>
+        /// <param name="remoteEndPoint">目标端点</param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 或 <paramref name="remoteEndPoint"/> 为 null</exception>
         public bool Send(byte[] data, EndPoint remoteEndPoint)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
             return Send(data, 0, data.Length, remoteEndPoint);
         }
 
+        /// <summary>发送字节段到指定远端</summary>
+        /// <param name="data">源缓冲区</param>
+        /// <param name="offset">起始偏移</param>
+        /// <param name="count">负载字节数</param>
+        /// <param name="remoteEndPoint">目标端点，须为 <see cref="IPEndPoint"/></param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="remoteEndPoint"/> 为 null</exception>
+        /// <exception cref="ArgumentException"><paramref name="remoteEndPoint"/> 非 IPEndPoint</exception>
+        /// <exception cref="InvalidOperationException">端点已连接其他远端</exception>
         public bool Send(byte[] data, int offset, int count, EndPoint remoteEndPoint)
         {
             if (remoteEndPoint == null) throw new ArgumentNullException(nameof(remoteEndPoint));
@@ -342,6 +430,9 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>回发一个已接收的数据报（常用于应答场景）</summary>
+        /// <param name="packet">已接收的数据报，其来源端点作为目标端点</param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="packet"/> 为 null</exception>
         public bool Send(UdpPacket packet)
         {
             if (packet == null) throw new ArgumentNullException(nameof(packet));
@@ -350,6 +441,7 @@ namespace Jory.Communication.Sockets
             return Send(payload, 0, payload.Length, packet.RemoteEndPoint);
         }
 
+        /// <summary>关闭端点并释放发送参数对象与缓冲区池，重复调用无副作用</summary>
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -380,6 +472,16 @@ namespace Jory.Communication.Sockets
             Closed = null;
         }
 
+        /// <summary>
+        /// 校验参数后把负载拷贝入队，必要时驱动发送循环。
+        /// 队列积压达到上限时不上报入队并丢弃本次数据报。
+        /// </summary>
+        /// <param name="data">源缓冲区，不可为 null</param>
+        /// <param name="offset">起始偏移</param>
+        /// <param name="count">负载字节数，允许 0（空数据报）</param>
+        /// <param name="remoteEndPoint">目标端点</param>
+        /// <returns>已入队为 true；端点未打开或队列满载时为 false</returns>
+        /// <exception cref="ArgumentOutOfRangeException">偏移或长度越界，或超过 <see cref="MaxDatagramSize"/></exception>
         private bool EnqueueSend(byte[] data, int offset, int count, EndPoint remoteEndPoint)
         {
             if (offset < 0 || offset > data.Length) throw new ArgumentOutOfRangeException(nameof(offset));
@@ -414,6 +516,10 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>
+        /// 发送驱动循环：取队首数据报，按是否已连接固定远端选择 SendAsync 或 SendToAsync。
+        /// 异步挂起时退出，由完成回调续接；同一时刻只有一个在途发送。
+        /// </summary>
         private void SendLoop()
         {
             while (true)
@@ -478,6 +584,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>发送完成回调，清除在途标记后续接发送循环</summary>
+        /// <param name="sender">发送参数对象</param>
+        /// <param name="args">已完成的发送参数对象</param>
         private void OnSendCompleted(object sender, SocketAsyncEventArgs args)
         {
             Volatile.Write(ref _sendInFlight, 0);
@@ -487,6 +596,7 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>收尾当前数据报；发送失败只上报不关闭端点</summary>
+        /// <returns>无正在发送的数据报时为 false，其余情况为 true</returns>
         private bool CompleteSend()
         {
             SendItem item;
@@ -509,6 +619,7 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>停止发送并清空队列，调用方不得持有 _sync</summary>
         private void StopSending()
         {
             lock (_sync)
@@ -517,6 +628,7 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>复位发送状态并清空队列，调用方需持有 _sync</summary>
         private void ResetSendState()
         {
             _sendActive = 0;
@@ -524,12 +636,17 @@ namespace Jory.Communication.Sockets
             _currentSend = null;
         }
 
+        /// <summary>置位接收运行标记并进入接收循环</summary>
         private void StartReceive()
         {
             Interlocked.Exchange(ref _receiveActive, 1);
             ReceiveLoop();
         }
 
+        /// <summary>
+        /// 接收驱动循环：每次迭代重新读取套接字与 owner，以便 Close 后立即退出。
+        /// 同步完成则就地处理并继续，异步挂起时由完成回调续接。
+        /// </summary>
         private void ReceiveLoop()
         {
             while (true)
@@ -589,6 +706,12 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>
+        /// 接收完成回调。owner 与当前 _receiveOwner 不一致时说明来自上一次 Open，
+        /// 参数直接归还而不处理后事，避免关闭重开时的回调串扰。
+        /// </summary>
+        /// <param name="owner">产生该次接收的 owner</param>
+        /// <param name="args">已完成的接收参数对象</param>
         private void OnReceiveCompleted(ReceiveOwner owner, SocketAsyncEventArgs args)
         {
             if (!ReferenceEquals(owner, Volatile.Read(ref _receiveOwner)) || args.LastOperation != SocketAsyncOperation.ReceiveFrom)
@@ -609,6 +732,13 @@ namespace Jory.Communication.Sockets
             ReceiveLoop();
         }
 
+        /// <summary>
+        /// 处理一次接收结果：区分超长截断、单次失败与致命失败，成功时拷贝负载并触发事件。
+        /// 单次失败只上报并继续接收，连续失败达到阈值才关闭端点。
+        /// </summary>
+        /// <param name="args">已完成的接收参数对象</param>
+        /// <param name="owner">产生该次接收的 owner</param>
+        /// <returns>可继续接收时为 true</returns>
         private bool ProcessReceive(SocketAsyncEventArgs args, ReceiveOwner owner)
         {
             if (!ReferenceEquals(owner, Volatile.Read(ref _receiveOwner)) || !IsOpen) return false;
@@ -675,6 +805,11 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>
+        /// 关闭端点：置关闭标记、清空套接字与远端引用、终止发送。
+        /// 仅在确实由打开态转入关闭态时才关闭套接字并触发 <see cref="Closed"/>。
+        /// </summary>
+        /// <param name="reason">关闭原因，主动关闭为 null</param>
         private void CloseInternal(Exception reason)
         {
             Socket socket;
@@ -697,6 +832,9 @@ namespace Jory.Communication.Sockets
             RaiseClosed(reason);
         }
 
+        /// <summary>获取已打开的套接字</summary>
+        /// <returns>当前套接字</returns>
+        /// <exception cref="InvalidOperationException">端点尚未打开</exception>
         private Socket RequireSocket()
         {
             Socket socket = Volatile.Read(ref _socket);
@@ -704,6 +842,9 @@ namespace Jory.Communication.Sockets
             return socket;
         }
 
+        /// <summary>触发发送失败事件；无订阅者时仅记录警告</summary>
+        /// <param name="remoteEndPoint">目标端点</param>
+        /// <param name="error">套接字错误码</param>
         private void RaiseSendFailed(EndPoint remoteEndPoint, SocketError error)
         {
             Trace.TraceWarning("UDP 数据报发送失败：{0} → {1}", remoteEndPoint, error);
@@ -721,6 +862,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发接收失败事件；无订阅者时仅记录警告</summary>
+        /// <param name="remoteEndPoint">来源端点</param>
+        /// <param name="error">套接字错误码</param>
         private void RaiseReceiveFailed(EndPoint remoteEndPoint, SocketError error)
         {
             Trace.TraceWarning("UDP 数据报接收失败：{0} → {1}", remoteEndPoint, error);
@@ -738,6 +882,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发错误事件；无订阅者时降级为警告日志</summary>
+        /// <param name="exception">待上报异常</param>
         private void RaiseError(Exception exception)
         {
             var handler = Error;
@@ -757,6 +903,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发关闭事件，回调自身异常仅写错误日志</summary>
+        /// <param name="reason">关闭原因，主动关闭为 null</param>
         private void RaiseClosed(Exception reason)
         {
             var handler = Closed;
@@ -772,6 +920,11 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>
+        /// 生成 ReceiveFromAsync 所需的占位远端端点，协议栈会在完成后回填真实来源。
+        /// </summary>
+        /// <param name="addressFamily">套接字地址族，决定占位端点为 IPv4 还是 IPv6</param>
+        /// <returns>地址为 Any、端口为 0 的端点</returns>
         private static EndPoint CreatePlaceholderEndPoint(AddressFamily addressFamily)
         {
             return addressFamily == AddressFamily.InterNetworkV6
@@ -779,6 +932,9 @@ namespace Jory.Communication.Sockets
                 : new IPEndPoint(IPAddress.Any, 0);
         }
 
+        /// <summary>复制 IPEndPoint，使事件参数中的端点实例可安全跨回调持有</summary>
+        /// <param name="endPoint">源端点</param>
+        /// <returns>新的 IPEndPoint；非 IPEndPoint 原样返回，null 保持 null</returns>
         private static EndPoint CloneEndPoint(EndPoint endPoint)
         {
             if (endPoint == null) return null;
@@ -787,6 +943,8 @@ namespace Jory.Communication.Sockets
             return ip == null ? endPoint : new IPEndPoint(ip.Address, ip.Port);
         }
 
+        /// <summary>关闭套接字，异常降级为警告</summary>
+        /// <param name="socket">待关闭套接字，为 null 时忽略</param>
         private static void SafeClose(Socket socket)
         {
             if (socket == null) return;
@@ -801,29 +959,40 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>待发送数据报：负载与目标端点</summary>
         private sealed class SendItem
         {
+            /// <summary>创建待发送项，负载由调用方保证已拷贝且不超过单包上限</summary>
+            /// <param name="payload">已拷贝的负载</param>
+            /// <param name="remoteEndPoint">目标端点</param>
             internal SendItem(byte[] payload, EndPoint remoteEndPoint)
             {
                 Payload = payload;
                 RemoteEndPoint = remoteEndPoint;
             }
 
+            /// <summary>负载字节，长度可为 0 表示空数据报</summary>
             internal byte[] Payload { get; }
 
+            /// <summary>目标端点</summary>
             internal EndPoint RemoteEndPoint { get; }
         }
 
         /// <summary>每次 Open 新建，用于识别上一次打开产生的残留完成回调</summary>
         private sealed class ReceiveOwner : ISocketOperationOwner
         {
+            /// <summary>所属端点，接收完成时回调到该实例</summary>
             private readonly UdpEndpoint _endpoint;
 
+            /// <summary>创建 owner 并绑定所属端点</summary>
+            /// <param name="endpoint">所属端点</param>
             internal ReceiveOwner(UdpEndpoint endpoint)
             {
                 _endpoint = endpoint;
             }
 
+            /// <summary>接收完成回调，转交所属端点处理</summary>
+            /// <param name="args">已完成的接收参数对象</param>
             void ISocketOperationOwner.OnSocketOperationCompleted(SocketAsyncEventArgs args)
             {
                 _endpoint.OnReceiveCompleted(this, args);

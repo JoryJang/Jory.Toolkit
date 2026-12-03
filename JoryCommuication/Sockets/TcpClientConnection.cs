@@ -13,20 +13,39 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class TcpClientConnection : IDisposable
     {
+        /// <summary>保护会话引用、分包器引用与停止标记的同步对象</summary>
         private readonly object _sync = new object();
+
+        /// <summary>连接发起器，负责单次连接与失败退避</summary>
         private readonly TcpConnector _connector;
+
+        /// <summary>分包器工厂，每次连接成功调用一次，可为 null</summary>
         private readonly Func<IPacketReader> _readerFactory;
+
+        /// <summary>是否由本类释放分包器；共享实例模式下为 false</summary>
         private readonly bool _ownsReaders;
+
+        /// <summary>会话断开后的重连延迟定时器，单次触发</summary>
         private readonly Timer _reconnectTimer;
 
+        /// <summary>当前会话，未连接或已断开时为 null</summary>
         private TcpSession _session;
+
+        /// <summary>当前会话使用的分包器，随会话一起释放</summary>
         private IPacketReader _currentReader;
+
+        /// <summary>停止标记，为 true 时不再发起连接与重连</summary>
         private bool _stopped = true;
+
+        /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
 
         /// <param name="host">IP 地址或主机名（主机名在此处同步解析为 IPv4 地址）</param>
         /// <param name="port">服务端端口</param>
         /// <param name="readerFactory">分包器工厂；每次连接成功调用一次，为 null 时不分包</param>
+        /// <exception cref="ArgumentException"><paramref name="host"/> 为空</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="port"/> 超出 1 至 65535</exception>
+        /// <exception cref="SocketException">主机名解析失败</exception>
         public TcpClientConnection(string host, int port, Func<IPacketReader> readerFactory = null)
             : this(CreateEndPoint(host, port), readerFactory, true)
         {
@@ -34,11 +53,17 @@ namespace Jory.Communication.Sockets
 
         /// <param name="endPoint">服务端端点</param>
         /// <param name="packetReader">共享分包器实例；生命周期由调用方持有，重连时自动 Reset</param>
+        /// <exception cref="ArgumentNullException"><paramref name="endPoint"/> 为 null</exception>
         public TcpClientConnection(EndPoint endPoint, IPacketReader packetReader)
             : this(endPoint, packetReader == null ? (Func<IPacketReader>)null : () => packetReader, false)
         {
         }
 
+        /// <summary>统一构造入口，绑定连接器事件并创建重连定时器</summary>
+        /// <param name="endPoint">服务端端点</param>
+        /// <param name="readerFactory">分包器工厂，可为 null</param>
+        /// <param name="ownsReaders">为 true 表示本类负责释放工厂产出的分包器</param>
+        /// <exception cref="ArgumentNullException"><paramref name="endPoint"/> 为 null</exception>
         private TcpClientConnection(EndPoint endPoint, Func<IPacketReader> readerFactory, bool ownsReaders)
         {
             if (endPoint == null) throw new ArgumentNullException(nameof(endPoint));
@@ -65,6 +90,7 @@ namespace Jory.Communication.Sockets
         /// <summary>当前会话，未连接时为 null</summary>
         public TcpSession Session => Volatile.Read(ref _session);
 
+        /// <summary>当前是否存在可用会话（已创建且未关闭）</summary>
         public bool IsConnected
         {
             get
@@ -108,17 +134,22 @@ namespace Jory.Communication.Sockets
         /// <summary>单次接收缓冲区字节数，需在 Start 之前设置</summary>
         public int ReceiveBufferSize { get; set; } = TcpSession.DefaultReceiveBufferSize;
 
+        /// <summary>调用方附加的业务数据，建立会话时同步写入 Session.Tag</summary>
         public object Tag { get; set; }
 
+        /// <summary>连接已建立并创建会话后触发</summary>
         public event Action<TcpClientConnection> Connected;
 
         /// <summary>连接关闭，参数为关闭原因；正常关闭时为 null</summary>
         public event Action<TcpClientConnection, Exception> Closed;
 
+        /// <summary>收到原始数据块时触发</summary>
         public event Action<TcpClientConnection, byte[]> DataReceived;
 
+        /// <summary>分包器解析出完整包时触发</summary>
         public event Action<TcpClientConnection, IList<byte[]>> PacketsReceived;
 
+        /// <summary>未处理异常时触发</summary>
         public event Action<TcpClientConnection, Exception> Error;
 
         /// <summary>单次连接失败，参数依次为：端点、错误码、尝试次数</summary>
@@ -128,6 +159,7 @@ namespace Jory.Communication.Sockets
         public event Action<TcpClientConnection, EndPoint, int, int> RetryScheduled;
 
         /// <summary>开始连接（幂等）</summary>
+        /// <exception cref="ObjectDisposedException">实例已释放</exception>
         public void Start()
         {
             if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
@@ -153,18 +185,28 @@ namespace Jory.Communication.Sockets
             CloseSession(null);
         }
 
+        /// <summary>发送整段字节</summary>
+        /// <param name="data">待发送数据，不可为 null</param>
+        /// <returns>已入队为 true；无可用会话时为 false</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
         public bool Send(byte[] data)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
             return Send(data, 0, data.Length);
         }
 
+        /// <summary>发送字节段，转发给当前会话</summary>
+        /// <param name="data">源缓冲区</param>
+        /// <param name="offset">起始偏移</param>
+        /// <param name="count">发送字节数</param>
+        /// <returns>已入队为 true；无可用会话或参数为无效空段时为 false</returns>
         public bool Send(byte[] data, int offset, int count)
         {
             TcpSession session = Volatile.Read(ref _session);
             return session != null && session.Send(data, offset, count);
         }
 
+        /// <summary>退订全部事件、释放连接器与当前会话，重复调用无副作用</summary>
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -194,6 +236,12 @@ namespace Jory.Communication.Sockets
             RetryScheduled = null;
         }
 
+        /// <summary>
+        /// 连接成功回调：创建会话、挂接事件并保存引用，随后启动接收与握手负载发送。
+        /// 已释放时直接关闭套接字；构造或启动失败时进入关闭与重连流程。
+        /// </summary>
+        /// <param name="socket">新建立的套接字，所有权转移给会话</param>
+        /// <param name="endPoint">服务端端点</param>
         private void OnConnectorConnected(Socket socket, EndPoint endPoint)
         {
             TcpSession session;
@@ -246,6 +294,10 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>转发连接器的单次连接失败事件</summary>
+        /// <param name="endPoint">服务端端点</param>
+        /// <param name="error">套接字错误码</param>
+        /// <param name="attempt">尝试次数</param>
         private void OnConnectorConnectFailed(EndPoint endPoint, SocketError error, int attempt)
         {
             var handler = ConnectFailed;
@@ -261,6 +313,10 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>转发连接器的重连计划事件</summary>
+        /// <param name="endPoint">服务端端点</param>
+        /// <param name="attempt">已尝试次数</param>
+        /// <param name="delay">下次延迟毫秒</param>
         private void OnConnectorRetryScheduled(EndPoint endPoint, int attempt, int delay)
         {
             var handler = RetryScheduled;
@@ -276,11 +332,16 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>把连接器异常转发到 Error 事件</summary>
+        /// <param name="endPoint">服务端端点</param>
+        /// <param name="exception">待上报异常</param>
         private void OnConnectorConnectError(EndPoint endPoint, Exception exception)
         {
             RaiseError(exception);
         }
 
+        /// <summary>重连延迟到期回调，已停止或已释放时不发起连接</summary>
+        /// <param name="state">未使用</param>
         private void OnReconnectTimer(object state)
         {
             lock (_sync)
@@ -291,6 +352,9 @@ namespace Jory.Communication.Sockets
             _connector.Start(ServerEndPoint);
         }
 
+        /// <summary>会话数据回调转发</summary>
+        /// <param name="session">来源会话</param>
+        /// <param name="data">本次接收的数据副本</param>
         private void OnSessionDataReceived(TcpSession session, byte[] data)
         {
             var handler = DataReceived;
@@ -306,6 +370,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>会话完整包回调转发</summary>
+        /// <param name="session">来源会话</param>
+        /// <param name="packets">本次解析出的完整包</param>
         private void OnSessionPacketsReceived(TcpSession session, IList<byte[]> packets)
         {
             var handler = PacketsReceived;
@@ -321,16 +388,27 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>会话异常转发到 Error 事件</summary>
+        /// <param name="session">出错会话</param>
+        /// <param name="exception">待上报异常</param>
         private void OnSessionError(TcpSession session, Exception exception)
         {
             RaiseError(exception);
         }
 
+        /// <summary>会话关闭回调，进入统一关闭与重连流程</summary>
+        /// <param name="session">已关闭会话</param>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void OnSessionClosed(TcpSession session, Exception reason)
         {
             CloseSession(reason);
         }
 
+        /// <summary>
+        /// 释放当前会话并触发 Closed，随后在允许自动重连时安排下一次连接。
+        /// 重连延迟为 0 时立即发起，否则走定时器。
+        /// </summary>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void CloseSession(Exception reason)
         {
             TcpSession session;
@@ -377,6 +455,7 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发连接建立事件，订阅者异常转投 Error 事件</summary>
         private void RaiseConnected()
         {
             var handler = Connected;
@@ -392,6 +471,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发连接关闭事件，回调自身异常仅写错误日志</summary>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void RaiseClosed(Exception reason)
         {
             var handler = Closed;
@@ -407,6 +488,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>触发错误事件；无订阅者时降级为警告日志</summary>
+        /// <param name="exception">待上报异常</param>
         private void RaiseError(Exception exception)
         {
             var handler = Error;
@@ -426,6 +509,16 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>
+        /// 把主机名与端口解析为端点。主机名在此处一次解析为 IPv4 地址，
+        /// 因为 SocketAsyncEventArgs.RemoteEndPoint 不接受 DnsEndPoint。
+        /// </summary>
+        /// <param name="host">IP 地址或主机名</param>
+        /// <param name="port">端口</param>
+        /// <returns>解析得到的端点</returns>
+        /// <exception cref="ArgumentException"><paramref name="host"/> 为空</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="port"/> 超出 1 至 65535</exception>
+        /// <exception cref="SocketException">解析结果为空</exception>
         private static EndPoint CreateEndPoint(string host, int port)
         {
             if (string.IsNullOrWhiteSpace(host)) throw new ArgumentException("主机名不能为空", nameof(host));
@@ -449,6 +542,7 @@ namespace Jory.Communication.Sockets
             return new IPEndPoint(addresses[0], port);
         }
 
+        /// <summary>停止重连定时器，定时器已释放时忽略异常</summary>
         private void StopReconnectTimer()
         {
             try
@@ -460,6 +554,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>关闭套接字，异常降级为警告</summary>
+        /// <param name="socket">待关闭套接字，为 null 时忽略</param>
         private static void SafeClose(Socket socket)
         {
             if (socket == null) return;

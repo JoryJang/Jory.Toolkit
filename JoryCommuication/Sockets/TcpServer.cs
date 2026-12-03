@@ -14,19 +14,39 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class TcpServer : IDisposable, ISocketOperationOwner
     {
+        /// <summary>接受连接意外中断后重新启动接收循环的延迟，毫秒</summary>
         private const int RestartDelay = 200;
 
+        /// <summary>保护监听套接字与活动标记的同步对象</summary>
         private readonly object _sync = new object();
+
+        /// <summary>活动会话表，键为会话 Id，关闭时移除</summary>
         private readonly ConcurrentDictionary<Guid, TcpSession> _sessions = new ConcurrentDictionary<Guid, TcpSession>();
+
+        /// <summary>会话对应的分包器，由服务端创建并随会话关闭释放</summary>
         private readonly ConcurrentDictionary<Guid, IPacketReader> _sessionReaders = new ConcurrentDictionary<Guid, IPacketReader>();
+
+        /// <summary>监听中断后的重启定时器，单次触发</summary>
         private readonly Timer _restartTimer;
 
+        /// <summary>共享缓冲区对象池，首次 Start 时按 ReceiveBufferSize 创建</summary>
         private SocketAsyncEventArgsPool _pool;
+
+        /// <summary>监听套接字，停止监听时置空并关闭</summary>
         private Socket _listener;
+
+        /// <summary>接收循环运行标记，1 表示已有 AcceptAsync 在途或正在循环内</summary>
         private int _acceptActive;
+
+        /// <summary>活动标记，0 为已停止、1 为监听中</summary>
         private int _active;
+
+        /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
 
+        /// <summary>以监听端点创建服务端实例</summary>
+        /// <param name="localEndPoint">监听端点，端口传 0 由系统分配</param>
+        /// <exception cref="ArgumentNullException"><paramref name="localEndPoint"/> 为 null</exception>
         public TcpServer(IPEndPoint localEndPoint)
         {
             if (localEndPoint == null) throw new ArgumentNullException(nameof(localEndPoint));
@@ -35,6 +55,10 @@ namespace Jory.Communication.Sockets
             _restartTimer = new Timer(OnRestartTimer, null, Timeout.Infinite, Timeout.Infinite);
         }
 
+        /// <summary>以地址与端口创建服务端实例</summary>
+        /// <param name="address">监听地址</param>
+        /// <param name="port">监听端口，0 由系统分配</param>
+        /// <exception cref="ArgumentNullException"><paramref name="address"/> 为 null</exception>
         public TcpServer(IPAddress address, int port)
             : this(new IPEndPoint(address ?? throw new ArgumentNullException(nameof(address)), port))
         {
@@ -43,6 +67,7 @@ namespace Jory.Communication.Sockets
         /// <summary>实际监听端点，端口传 0 时在 Start 后回填系统分配的端口</summary>
         public IPEndPoint LocalEndPoint { get; private set; }
 
+        /// <summary>是否处于监听状态</summary>
         public bool IsActive => Volatile.Read(ref _active) != 0;
 
         /// <summary>监听队列长度，默认 512</summary>
@@ -71,6 +96,7 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>当前活动会话数量</summary>
         public int SessionCount => _sessions.Count;
 
         /// <summary>新连接已建立并创建会话，订阅者可在此挂接事件；无订阅者时会话被立即关闭</summary>
@@ -79,11 +105,14 @@ namespace Jory.Communication.Sockets
         /// <summary>接受连接失败</summary>
         public event Action<TcpServer, SocketError> AcceptFailed;
 
+        /// <summary>服务端或会话的未处理异常</summary>
         public event Action<TcpServer, Exception> Error;
 
         /// <summary>
         /// 开始监听。失败时抛出异常（端口占用等），不触发 Error 事件。
         /// </summary>
+        /// <exception cref="ObjectDisposedException">实例已释放</exception>
+        /// <exception cref="SocketException">绑定或监听失败</exception>
         public void Start()
         {
             if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
@@ -140,6 +169,7 @@ namespace Jory.Communication.Sockets
             Trace.TraceInformation("TCP 服务端已停止监听：{0}", LocalEndPoint);
         }
 
+        /// <summary>停止监听、释放全部会话分包器与共享缓冲区池，重复调用无副作用</summary>
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
@@ -164,6 +194,11 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>
+        /// 接受完成回调：处理连接后决定继续接收或按需重启。
+        /// 非 Accept 操作（如会话池误用）直接归还参数。
+        /// </summary>
+        /// <param name="args">已完成的接受参数对象</param>
         void ISocketOperationOwner.OnSocketOperationCompleted(SocketAsyncEventArgs args)
         {
             if (args.LastOperation != SocketAsyncOperation.Accept)
@@ -184,6 +219,10 @@ namespace Jory.Communication.Sockets
             if (IsActive) AcceptLoop();
         }
 
+        /// <summary>
+        /// 接受驱动循环：租赁无缓冲区参数、提交 AcceptAsync，同步完成则就地处理并继续。
+        /// 异步挂起时退出，由完成回调续接；_acceptActive 保证同一时刻只有一个在途接受。
+        /// </summary>
         private void AcceptLoop()
         {
             if (Interlocked.CompareExchange(ref _acceptActive, 1, 0) != 0) return;
@@ -238,6 +277,9 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>处理一次接受结果：成功后移交套接字，失败则关闭并上报错误码</summary>
+        /// <param name="args">已完成的接受参数对象</param>
+        /// <returns>可继续接受下一个连接时为 true</returns>
         private bool ProcessAccept(SocketAsyncEventArgs args)
         {
             Socket socket = args.AcceptSocket;
@@ -254,6 +296,11 @@ namespace Jory.Communication.Sockets
             return true;
         }
 
+        /// <summary>
+        /// 为已接受的套接字创建会话并交予订阅者，随后启动接收循环。
+        /// 无订阅者或构造/回调异常时关闭套接字（以及已创建的分包器），避免句柄泄漏。
+        /// </summary>
+        /// <param name="socket">已接受的套接字，所有权转移给会话</param>
         private void AcceptSession(Socket socket)
         {
             var handler = SessionAccepted;
@@ -298,6 +345,9 @@ namespace Jory.Communication.Sockets
             session.Start();
         }
 
+        /// <summary>会话关闭处理：退订事件、从活动表移除、释放分包器与会话</summary>
+        /// <param name="session">已关闭的会话</param>
+        /// <param name="reason">关闭原因，正常关闭为 null</param>
         private void OnSessionClosed(TcpSession session, Exception reason)
         {
             session.Closed -= OnSessionClosed;
@@ -313,11 +363,15 @@ namespace Jory.Communication.Sockets
             session.Dispose();
         }
 
+        /// <summary>会话错误转发到服务端 Error 事件</summary>
+        /// <param name="session">出错会话</param>
+        /// <param name="exception">待上报异常</param>
         private void OnSessionError(TcpSession session, Exception exception)
         {
             RaiseError(exception);
         }
 
+        /// <summary>安排一次延迟重启，仅在监听中且未释放时生效</summary>
         private void ScheduleRestart()
         {
             lock (_sync)
@@ -328,6 +382,8 @@ namespace Jory.Communication.Sockets
             _restartTimer.Change(RestartDelay, Timeout.Infinite);
         }
 
+        /// <summary>重启定时器回调，重新进入接受循环</summary>
+        /// <param name="state">未使用</param>
         private void OnRestartTimer(object state)
         {
             lock (_sync)
@@ -338,6 +394,8 @@ namespace Jory.Communication.Sockets
             AcceptLoop();
         }
 
+        /// <summary>触发接受失败事件；无订阅者时仅记录警告</summary>
+        /// <param name="error">套接字错误码</param>
         private void RaiseAcceptFailed(SocketError error)
         {
             Trace.TraceWarning("接受连接失败：{0}", error);
@@ -355,6 +413,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>记录异常并触发 Error 事件，回调自身异常仅写错误日志</summary>
+        /// <param name="exception">待上报异常</param>
         private void RaiseError(Exception exception)
         {
             Trace.TraceError("TCP 服务端异常：{0}", exception);
@@ -372,6 +432,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>尝试停止定时器，定时器已释放时忽略异常</summary>
+        /// <param name="timer">目标定时器</param>
         private static void TryStopTimer(Timer timer)
         {
             try
@@ -383,6 +445,8 @@ namespace Jory.Communication.Sockets
             }
         }
 
+        /// <summary>关闭套接字，异常降级为警告</summary>
+        /// <param name="socket">待关闭套接字，为 null 时忽略</param>
         private static void SafeClose(Socket socket)
         {
             if (socket == null) return;
