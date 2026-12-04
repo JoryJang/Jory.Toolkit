@@ -366,25 +366,30 @@ string name = 0.ToEnumString(typeof(Color));                 // "Red"
 using Jory.Common;
 
 // 校验
-bool a = Functions.IsNumeric("123");        // true
-bool b = Functions.IsValidIP("192.168.1.1");
-bool c = Functions.IsValidMac("00-1B-2C-3D");
-bool d = Functions.IsHexStr("1A2F");
+bool a = Functions.IsAllDigits("123");              // true
+bool b = Functions.IsIPv4Address("192.168.1.1");
+bool c = Functions.IsMacAddress("00-1B-2C-3D-4E-5F");
+bool d = Functions.IsHexSequence("1A2F");
 
 // 字节 / 十六进制
-byte[] buf = Functions.HexToByteArray("1A2F");
-string hex = buf.ToHexStr();                 // 扩展方法："1A2F"
-string asc = Functions.HexToASCII("4869");   // "Hi"
-string rev = Functions.ReverseString("abcd");
+byte[] buf = Functions.HexToBytes("1A2F");
+string hex = buf.ToHexString();                     // 扩展方法："1A2F"
+string asc = Functions.HexToAsciiString("4869");     // "Hi"
+string rev = "abcd".Reverse();
 
 // 字节数组扩展
-short  s = buf.ToShort(0);
-int    i = buf.ToInt32(0);
-byte[] slice = buf.GetRange(0, 2);
+short  s = buf.ReadBigEndianInt16(0);
+int    i = buf.ReadBigEndianInt32(0);
+byte[] slice = buf.Slice(0, 2);
 
-// UI 线程（WPF/Silverlight/WinForms 可用）
+// 大端打包
+byte[] b16 = ((short)0x1234).ToBigEndianBytes();
+byte[] b32 = 0x12345678.ToBigEndianBytes();
+byte[] b64 = 0x123456789ABCDEF0L.ToBigEndianBytes();
+
+// UI 线程（WPF 可用）
 Functions.InvokeOnUiThread(() => { textBox.Text = "更新"; });
-Functions.BeginInvokeOnUiThread(() => { /* 异步 */ });
+Functions.InvokeAsyncOnUiThread(() => { /* 异步 */ });
 ```
 
 ### 11. 其它小工具

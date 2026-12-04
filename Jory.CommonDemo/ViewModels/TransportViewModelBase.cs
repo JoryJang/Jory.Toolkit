@@ -212,7 +212,7 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            Functions.BeginInvokeOnUiThread(action);
+            Functions.InvokeAsyncOnUiThread(action);
         }
 
         private static IList<ProtocolOption> BuildProtocols()

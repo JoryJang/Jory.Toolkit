@@ -48,7 +48,7 @@ namespace Jory.CommonDemo.Services
                 int available = _pendingLength - consumed;
                 if (available < HeaderSize) break;
 
-                int bodyLength = _pending.ToBigEndianInt32(consumed);
+                int bodyLength = _pending.ReadBigEndianInt32(consumed);
                 if (bodyLength < 0 || bodyLength > _maxFrameSize)
                 {
                     // 长度头不可信时不能继续按该长度等待，整段丢弃避免无限缓存

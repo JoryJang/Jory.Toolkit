@@ -153,7 +153,7 @@ namespace Jory.CommonDemo.ViewModels
             if (IsRunning) return;
 
             IPAddress address;
-            if (!Functions.IsValidIPAddress(BindAddress) || !IPAddress.TryParse(BindAddress, out address))
+            if (!Functions.IsIPv4Address(BindAddress) || !IPAddress.TryParse(BindAddress, out address))
             {
                 Log.Warn(Title, "监听地址不是合法 IPv4 地址：" + BindAddress);
                 return;

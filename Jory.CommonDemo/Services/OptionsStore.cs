@@ -17,7 +17,7 @@ namespace Jory.CommonDemo.Services
         public OptionsStore()
         {
             string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Config");
-            Functions.CreateDir(dir);
+            Functions.EnsureDirectory(dir);
 
             _xmlPath = Path.Combine(dir, "demo-options.xml");
             _ini = new INIFile(Path.Combine(dir, "demo.ini"));

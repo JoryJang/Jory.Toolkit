@@ -8,7 +8,7 @@ namespace Jory.CommonDemo.Services
 {
     /// <summary>
     /// 协议编解码：统一处理三种分包方式的封帧与分包器创建。
-    /// 文本行模式追加 0x0A；长度前缀模式追加 4 字节大端长度头（<see cref="Functions.Int32ToBytes"/> 即为大端）。
+    /// 文本行模式追加 0x0A；长度前缀模式追加 4 字节大端长度头（<see cref="Functions.ToBigEndianBytes(int)"/> 即为大端）。
     /// </summary>
     public sealed class ProtocolCodec
     {
@@ -46,7 +46,7 @@ namespace Jory.CommonDemo.Services
                 }
                 case ProtocolMode.LengthPrefix:
                 {
-                    byte[] header = Functions.Int32ToBytes(payload.Length);
+                    byte[] header = Functions.ToBigEndianBytes(payload.Length);
                     byte[] frame = new byte[header.Length + payload.Length];
                     Buffer.BlockCopy(header, 0, frame, 0, header.Length);
                     Buffer.BlockCopy(payload, 0, frame, header.Length, payload.Length);
@@ -61,7 +61,7 @@ namespace Jory.CommonDemo.Services
         public static byte[] ParseInput(string text, bool hex)
         {
             if (string.IsNullOrEmpty(text)) return new byte[0];
-            return hex ? Functions.HexToByteArray(text) : System.Text.Encoding.UTF8.GetBytes(text);
+            return hex ? Functions.HexToBytes(text) : System.Text.Encoding.UTF8.GetBytes(text);
         }
 
         /// <summary>日志用描述：十六进制 + 可见文本。</summary>
@@ -69,7 +69,7 @@ namespace Jory.CommonDemo.Services
         {
             if (payload == null || payload.Length == 0) return "<空>";
 
-            string hex = payload.ToHexStr(" ");
+            string hex = payload.ToHexString(" ");
             string text = System.Text.Encoding.UTF8.GetString(payload)
                 .Replace("\r", "\\r")
                 .Replace("\n", "\\n");

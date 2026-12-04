@@ -152,7 +152,7 @@ namespace Jory.CommonDemo.ViewModels
         private void SaveDump()
         {
             string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Dump");
-            Functions.CreateDir(dir);
+            Functions.EnsureDirectory(dir);
 
             // DumpHelper 会按 "yyyy-MM-dd HH-mm-ss" 解析同目录文件名，命名格式不可更改
             string path = Path.Combine(dir, DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + ".dmp");

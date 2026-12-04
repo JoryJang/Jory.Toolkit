@@ -21,34 +21,32 @@ namespace Jory.Common
         #region 文件与目录操作
 
         /// <summary>
-        /// 创建文件夹
+        /// 确保目录存在，不存在时创建（含缺失的父级目录）。
         /// </summary>
-        /// <param name="DirPathFull">文件夹全路径</param>
-        /// <returns></returns>
-        public static bool CreateDir(string DirPathFull)
+        /// <param name="path">目录全路径。</param>
+        /// <returns>恒为 true；创建失败时抛出 IO 异常。</returns>
+        public static bool EnsureDirectory(string path)
         {
-            if (!Directory.Exists(DirPathFull))
+            if (!Directory.Exists(path))
             {
-                Directory.CreateDirectory(DirPathFull);
+                Directory.CreateDirectory(path);
             }
 
             return true;
         }
 
         /// <summary>
-        /// 创建文件
+        /// 确保文件存在，不存在时创建空文件；已存在时不做任何操作。
         /// </summary>
-        /// <param name="FilePathFull">文件全路径</param>
-        /// <returns></returns>
-        public static bool CreateFile(string FilePathFull)
+        /// <param name="path">文件全路径，父目录须已存在。</param>
+        /// <returns>恒为 true；创建失败时抛出 IO 异常。</returns>
+        public static bool EnsureFile(string path)
         {
-            if (!File.Exists(FilePathFull))
+            if (!File.Exists(path))
             {
-                using (FileStream fs = File.Create(FilePathFull))
+                using (FileStream fs = File.Create(path))
                 {
-                    // using 确保即便后续操作异常，句柄也会被释放
                 }
-                //File.SetAttributes(FilePathFull, FileAttributes.Normal);
             }
             return true;
         }
@@ -59,48 +57,19 @@ namespace Jory.Common
         #region 字符串与字符校验
 
         /// <summary>
-        /// 字符转换成字符串
+        /// 判断字符串是否全部由数字字符组成。采用 char.IsDigit 语义，
+        /// 除 ASCII 0-9 外，全角数字与其他 Unicode 数字字符同样判定为数字。
         /// </summary>
-        /// <param name="ch">字符</param>
-        /// <returns></returns>
-        public static string CharToString(char ch)
+        /// <param name="value">待判断的字符串。</param>
+        /// <returns>全部为数字返回 true；null、空串或含任一非数字字符返回 false。</returns>
+        public static bool IsAllDigits(string value)
         {
-            return ch.ToString();
-
-            //StringBuilder sb = new StringBuilder();
-            //sb.Append(ch);
-            //string str = sb.ToString();
-            //return str;
-        }
-
-        /// <summary>
-        /// 判断是否是数字
-        /// </summary>
-        /// <param name="ch">字符</param>
-        /// <returns></returns>
-        public static bool IsDigit(char ch)
-        {
-            return char.IsDigit(ch);
-
-            //string str = CharToString(ch);
-
-            //Regex regex = new Regex("^[0-9]*[0-9][0-9]*$");
-            //return regex.IsMatch(str.Trim());
-        }
-
-        /// <summary>
-        /// 判断string是否全是数字
-        /// </summary>
-        /// <param name="str"></param>
-        /// <returns></returns>
-        public static bool IsDigit(string str)
-        {
-            if (string.IsNullOrEmpty(str))
+            if (string.IsNullOrEmpty(value))
                 return false;
 
-            for (int i = 0; i < str.Length; i++)
+            for (int i = 0; i < value.Length; i++)
             {
-                if (IsDigit(str[i]) == false)
+                if (char.IsDigit(value[i]) == false)
                 {
                     return false;
                 }
@@ -109,32 +78,19 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 判断是否是字母
+        /// 判断字符串是否全部由字母字符组成。采用 char.IsLetter 语义，
+        /// 汉字、假名等 Unicode 字母同样判定为字母。
         /// </summary>
-        /// <param name="ch">字符</param>
-        /// <returns></returns>
-        public static bool IsLetter(char ch)
+        /// <param name="value">待判断的字符串。</param>
+        /// <returns>全部为字母返回 true；null、空串或含任一非字母字符返回 false。</returns>
+        public static bool IsAllLetters(string value)
         {
-            return char.IsLetter(ch);
-
-            //string str = CharToString(ch);
-            //Regex regex = new Regex("^[A-Za-z]+$");
-            //return regex.IsMatch(str.Trim());
-        }
-
-        /// <summary>
-        /// 判断string是否全是字母
-        /// </summary>
-        /// <param name="str"></param>
-        /// <returns></returns>
-        public static bool IsLetter(string str)
-        {
-            if (string.IsNullOrEmpty(str))
+            if (string.IsNullOrEmpty(value))
                 return false;
 
-            for (int i = 0; i < str.Length; i++)
+            for (int i = 0; i < value.Length; i++)
             {
-                if (IsLetter(str[i]) == false)
+                if (char.IsLetter(value[i]) == false)
                 {
                     return false;
                 }
@@ -143,18 +99,18 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 判断字符串是否是由字母和数字组成
+        /// 判断字符串是否仅由字母与数字字符组成，语义同 char.IsLetterOrDigit。
         /// </summary>
-        /// <param name="str">字符串</param>
-        /// <returns></returns>
-        public static bool IsNumericOrLetter(string str)
+        /// <param name="value">待判断的字符串。</param>
+        /// <returns>仅含字母与数字返回 true；null、空串或含其他字符返回 false。</returns>
+        public static bool IsAlphanumeric(string value)
         {
-            if (string.IsNullOrEmpty(str))
+            if (string.IsNullOrEmpty(value))
                 return false;
 
-            for (int i = 0; i < str.Length; i++)
+            for (int i = 0; i < value.Length; i++)
             {
-                if (IsDigit(str[i]) == false && IsLetter(str[i]) == false)
+                if (char.IsLetterOrDigit(value[i]) == false)
                 {
                     return false;
                 }
@@ -164,125 +120,115 @@ namespace Jory.Common
 
         /// <summary>IPv4 点分十进制地址匹配表达式，编译后复用</summary>
         private static readonly Regex IpAddressRegex = new Regex(
-            @"^((0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})\.){3}(0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})$",
+            @"^((0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})\.){3}(0|1[0-9]{0,2}|2[0-9]{0,1}|2[0-4][0-9]|25[0-5]|[3-9][0-9]{0,1})\z",
             RegexOptions.Compiled);
 
         /// <summary>
-        /// 验证指定字符串是否是 IP 地址。仅接受 IPv4 点分十进制形式，每段取值 0 至 255。
+        /// 判断字符串是否为 IPv4 点分十进制地址，四段取值均为 0 至 255。
         /// </summary>
-        /// <param name="ipStr">待验证的地址字符串</param>
-        /// <returns>合法返回 true；null、空串或格式不符返回 false</returns>
-        public static bool IsValidIPAddress(string ipStr)
+        /// <param name="address">待判断的地址字符串。</param>
+        /// <returns>合法返回 true；null、空串或格式不符返回 false。</returns>
+        public static bool IsIPv4Address(string address)
         {
-            if (string.IsNullOrEmpty(ipStr))
+            if (string.IsNullOrEmpty(address))
             {
                 return false;
             }
 
-            return IpAddressRegex.IsMatch(ipStr);
+            return IpAddressRegex.IsMatch(address);
         }
 
         /// <summary>MAC 地址匹配表达式，六组两位十六进制数，组间分隔符须一致，编译后复用</summary>
         private static readonly Regex MacAddressRegex = new Regex(
-            @"^([0-9A-Fa-f]{2}[:.-]){5}([0-9A-Fa-f]{2})$",
+            @"^[0-9A-Fa-f]{2}(?<sep>[:.-])(?:[0-9A-Fa-f]{2}\k<sep>){4}[0-9A-Fa-f]{2}\z",
             RegexOptions.Compiled);
 
         /// <summary>
-        /// 验证指定字符串是否是合法的 MAC 地址。
+        /// 判断字符串是否为六组两位十六进制的 MAC 地址，组间分隔符须一致。
         /// 支持的分隔符为 : . -，例如 00:1A:2B:3C:4D:5E、00-1A-2B-3C-4D-5E。
         /// </summary>
-        /// <param name="macStr">待验证的 MAC 地址字符串。</param>
-        /// <returns>合法返回 true；空串或不匹配格式返回 false。</returns>
-        public static bool IsValidMacAddress(string macStr)
+        /// <param name="address">待判断的 MAC 地址字符串。</param>
+        /// <returns>合法返回 true；null、空串或格式不符返回 false。</returns>
+        public static bool IsMacAddress(string address)
         {
-            if (string.IsNullOrEmpty(macStr))
+            if (string.IsNullOrEmpty(address))
             {
                 return false;
             }
 
-            return MacAddressRegex.IsMatch(macStr);
+            return MacAddressRegex.IsMatch(address);
         }
 
         /// <summary>
-        /// 判断字符是否是16进制
+        /// 判断字符是否为十六进制数字，仅接受 0-9、A-F、a-f。
         /// </summary>
-        /// <param name="ch">字符串</param>
-        /// <returns></returns>
+        /// <param name="ch">待判断的字符。</param>
+        /// <returns>是十六进制数字返回 true，否则返回 false。</returns>
         public static bool IsHexDigit(char ch)
         {
             return (ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f');
-            //string str = CharToString(ch);
-
-            //Regex regex = new Regex("^[A-Fa-f]+$");
-            //return regex.IsMatch(str.Trim());
         }
 
         /// <summary>
-        /// 判断字符串是否是16进制字符
+        /// 判断字符串是否为十六进制序列，允许 "0x"/"0X" 前缀，前缀后至少一位。
+        /// 不接受空格、连字符等分隔符。
         /// </summary>
-        /// <param name="str">字符串</param>
-        /// <returns></returns>
-        public static bool IsHexString(string str)
+        /// <param name="value">待判断的字符串。</param>
+        /// <returns>合法返回 true；null、空串、仅前缀或含非十六进制字符返回 false。</returns>
+        public static bool IsHexSequence(string value)
         {
-            // 1. 处理空字符串情况
-            if (string.IsNullOrEmpty(str)) return false;
+            if (string.IsNullOrEmpty(value)) return false;
 
             int startIndex = 0;
-
-            // 2. 检查并跳过 "0x" 或 "0X" 前缀
-            if (str.Length >= 2 && str[0] == '0' && (str[1] == 'x' || str[1] == 'X'))
+            if (value.Length >= 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
             {
                 startIndex = 2;
             }
 
-            // 3. 如果去掉前缀后字符串为空（即输入刚好是 "0x"），则不合法
-            if (startIndex >= str.Length) return false;
+            if (startIndex >= value.Length) return false;
 
-            // 4. 从 startIndex 开始遍历检查剩余字符
-            for (int i = startIndex; i < str.Length; i++)
+            for (int i = startIndex; i < value.Length; i++)
             {
-                if (!IsHexDigit(str[i])) return false;
+                if (!IsHexDigit(value[i])) return false;
             }
 
             return true;
         }
 
         /// <summary>
-        /// 字符串反转
+        /// 反转字符串的 UTF-16 码元顺序。
         /// </summary>
-        /// <param name="str"></param>
-        /// <returns></returns>
-        public static string ReverseString(string str)
+        /// <param name="value">源字符串。</param>
+        /// <returns>反转结果；null 或空串原样返回。代理对会被拆散，增补平面字符不保证可读。</returns>
+        public static string Reverse(this string value)
         {
-            if (string.IsNullOrEmpty(str))
-                return str;
+            if (string.IsNullOrEmpty(value))
+                return value;
 
-            char[] arr = str.ToCharArray();
+            char[] arr = value.ToCharArray();
             Array.Reverse(arr);
             return new string(arr);
         }
 
         /// <summary>
-        /// 去除字符串里所有空格
+        /// 移除字符串中所有空白字符（空格、制表符、换行等）。
         /// </summary>
-        /// <param name="str"></param>
-        /// <returns></returns>
-        public static string RemoveWhiteSpace(this string str)
+        /// <param name="value">源字符串。</param>
+        /// <returns>移除空白后的字符串；null 或空串原样返回。</returns>
+        public static string RemoveWhitespace(this string value)
         {
-            if (string.IsNullOrEmpty(str))
-                return str;
+            if (string.IsNullOrEmpty(value))
+                return value;
 
-            StringBuilder sb = new StringBuilder(str.Length);
+            StringBuilder sb = new StringBuilder(value.Length);
 
-            foreach (char c in str)
+            foreach (char c in value)
             {
                 if (!char.IsWhiteSpace(c))
                     sb.Append(c);
             }
 
             return sb.ToString();
-
-            //return new string(str.ToCharArray().Where(c => !char.IsWhiteSpace(c)).ToArray());
         }
 
         #endregion 字符串与字符校验
@@ -291,11 +237,11 @@ namespace Jory.Common
         #region XML 序列化
 
         /// <summary>
-        ///xml转集合
+        /// 将 XML 文件反序列化为指定类型的对象。
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="path"></param>
-        /// <returns></returns>
+        /// <typeparam name="T">目标类型。</typeparam>
+        /// <param name="path">XML 文件路径。</param>
+        /// <returns>反序列化结果；文件不存在或解析失败返回 default(T)。</returns>
         public static T DeserializeFromXml<T>(string path)
         {
             if (!File.Exists(path))
@@ -314,36 +260,39 @@ namespace Jory.Common
             catch (Exception ex)
             {
                 //MessageBox.Show("解析文件失败，" + ex.Message);
-                System.Diagnostics.Trace.TraceError(ex.Message, ex);
+                System.Diagnostics.Trace.TraceError("{0}", ex);
                 return default(T);
             }
         }
 
         /// <summary>
-        ///集合转xml
+        /// 将对象序列化为 XML 文件，父目录不存在时自动创建。
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="ob"></param>
-        /// <param name="path"></param>
-        public static bool SerializeToXml<T>(T ob, string path)
+        /// <typeparam name="T">源类型。</typeparam>
+        /// <param name="value">待序列化的对象。</param>
+        /// <param name="path">目标文件路径。</param>
+        /// <returns>写入成功返回 true；发生异常返回 false。</returns>
+        public static bool SerializeToXml<T>(T value, string path)
         {
             try
             {
                 var serializer = new XmlSerializer(typeof(T));
                 var dPath = Path.GetDirectoryName(path);
-                if (!Directory.Exists(dPath)) Directory.CreateDirectory(dPath);
+                if (!string.IsNullOrEmpty(dPath) && !Directory.Exists(dPath))
+                {
+                    Directory.CreateDirectory(dPath);
+                }
 
-                // 使用 using 自动管理资源
                 using (var fs = new FileStream(path, FileMode.Create))
                 using (var sw = new StreamWriter(fs))
                 {
-                    serializer.Serialize(sw, ob);
+                    serializer.Serialize(sw, value);
                 }
                 return true;
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Trace.TraceError(ex.Message, ex);
+                System.Diagnostics.Trace.TraceError("{0}", ex);
                 return false;
             }
         }
@@ -413,20 +362,22 @@ namespace Jory.Common
         /// 在 UI 线程上异步执行操作（不阻塞调用线程，不等待执行完成）。
         /// 若当前已在 UI 线程或调度器不可用，则直接同步执行。
         /// </summary>
-        public static void BeginInvokeOnUiThread(Action action)
+        public static void InvokeAsyncOnUiThread(Action action)
         {
             if (action == null) return;
             var dispatcher = Application.Current?.Dispatcher;
-            if (dispatcher == null) return;
+            if (dispatcher == null)
+            {
+                action();
+                return;
+            }
 
             if (!dispatcher.CheckAccess())
             {
-                // 不在UI线程，异步投递
                 dispatcher.BeginInvoke(action);
             }
             else
             {
-                // 在UI线程，直接执行
                 action();
             }
         }
@@ -437,25 +388,27 @@ namespace Jory.Common
         #region 可视化树查找
 
         /// <summary>
-        /// 在可视化树中深度优先查找第一个匹配指定类型且 Name 相符的可视子对象。
+        /// 在可视化树中深度优先查找第一个指定类型且 Name 相符的可视子对象。
         /// </summary>
         /// <typeparam name="T">目标依赖对象类型。</typeparam>
-        /// <param name="obj">查找的起点对象。</param>
-        /// <param name="childName">子对象的 Name（FrameworkElement.Name 属性值）。</param>
+        /// <param name="element">查找的起点对象。</param>
+        /// <param name="name">子对象的 Name（FrameworkElement.Name 属性值）。</param>
         /// <returns>匹配到的子对象；未找到返回 null。</returns>
-        public static T FindFirstVisualChild<T>(DependencyObject obj, string childName) where T : DependencyObject
+        public static T FindVisualChild<T>(DependencyObject element, string name) where T : DependencyObject
         {
-            int count = VisualTreeHelper.GetChildrenCount(obj);
+            if (element == null) return null;
+
+            int count = VisualTreeHelper.GetChildrenCount(element);
             for (int i = 0; i < count; i++)
             {
-                DependencyObject child = VisualTreeHelper.GetChild(obj, i);
-                if (child != null && child is T && child is FrameworkElement fe && fe.Name == childName)
+                DependencyObject child = VisualTreeHelper.GetChild(element, i);
+                if (child != null && child is T && child is FrameworkElement fe && fe.Name == name)
                 {
                     return (T)child;
                 }
                 else
                 {
-                    T childOfChild = FindFirstVisualChild<T>(child, childName);
+                    T childOfChild = FindVisualChild<T>(child, name);
                     if (childOfChild != null)
                     {
                         return childOfChild;
@@ -466,20 +419,22 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 沿可视化树向上查找第一个匹配指定类型的祖先对象（从起点的父级开始向上搜索）。
+        /// 沿可视化树向上查找第一个指定类型的祖先对象，从起点的父级开始搜索，不含起点自身。
         /// </summary>
         /// <typeparam name="T">目标祖先类型。</typeparam>
-        /// <param name="obj">起始对象。</param>
-        /// <returns>匹配到的祖先对象；未找到或父级链不满足类型时返回 default(T)。</returns>
-        public static T FindFirstVisualAncestor<T>(DependencyObject obj) where T : DependencyObject
+        /// <param name="element">起始对象。</param>
+        /// <returns>匹配到的祖先对象；未找到返回 null。</returns>
+        public static T FindVisualAncestor<T>(DependencyObject element) where T : DependencyObject
         {
-            DependencyObject CurObj = obj;
-            while ((CurObj != null) && (CurObj is T == false))
+            if (element == null) return null;
+
+            DependencyObject current = VisualTreeHelper.GetParent(element);
+            while (current != null && !(current is T))
             {
-                CurObj = VisualTreeHelper.GetParent(CurObj);
+                current = VisualTreeHelper.GetParent(current);
             }
 
-            return (T)CurObj;
+            return current as T;
         }
 
         #endregion 可视化树查找
@@ -491,15 +446,26 @@ namespace Jory.Common
         /// 将字节数组转换为结构体
         /// </summary>
         /// <param name="bytes">字节数组</param>
-        /// <param name="startIndex">起始索引</param>
-        /// <returns>转换出的结构体</returns>
+        /// <param name="startIndex">起始索引，取值 0 至数组长度</param>
+        /// <returns>转换出的结构体；剩余字节不足结构体大小时返回 default(T)</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="bytes"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="startIndex"/> 为负或大于数组长度</exception>
         public static T BytesToStruct<T>(byte[] bytes, int startIndex = 0) where T : struct
         {
+            if (bytes == null)
+            {
+                throw new ArgumentNullException(nameof(bytes));
+            }
+
+            if (startIndex < 0 || startIndex > bytes.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(startIndex));
+            }
+
             int size = Marshal.SizeOf(typeof(T));
 
             if (size > bytes.Length - startIndex)
             {
-                //返回空
                 return default(T);
             }
 
@@ -509,10 +475,6 @@ namespace Jory.Common
             {
                 Marshal.Copy(bytes, startIndex, buffer, size);
                 return (T)Marshal.PtrToStructure(buffer, typeof(T));
-            }
-            catch
-            {
-                throw;
             }
             finally
             {
@@ -527,30 +489,38 @@ namespace Jory.Common
         /// <returns>字节数组</returns>
         public static byte[] StructToBytes<T>(T structObj) where T : struct
         {
-            //得到结构体的大小
             int size = Marshal.SizeOf(typeof(T));
-            //创建byte数组
             byte[] bytes = new byte[size];
-            //分配结构体大小的内存空间
             IntPtr structPtr = Marshal.AllocHGlobal(size);
-            //将结构体拷到分配好的内存空间
-            Marshal.StructureToPtr(structObj, structPtr, false);
-            //从内存空间拷到byte数组
-            Marshal.Copy(structPtr, bytes, 0, size);
-            //释放内存空间
-            Marshal.FreeHGlobal(structPtr);
-            //返回byte数组
+
+            try
+            {
+                Marshal.StructureToPtr(structObj, structPtr, false);
+                try
+                {
+                    Marshal.Copy(structPtr, bytes, 0, size);
+                }
+                finally
+                {
+                    Marshal.DestroyStructure(structPtr, typeof(T));
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(structPtr);
+            }
+
             return bytes;
         }
 
         /// <summary>
-        /// 结构体集合转字节数组
+        /// 将同类型结构体集合按声明顺序拼接为连续字节数组。
         /// </summary>
-        /// <typeparam name="T"></typeparam>
-        /// <param name="collection"></param>
-        /// <returns></returns>
-        /// <exception cref="ArgumentNullException"></exception>
-        public static byte[] StructCollectionToBytes<T>(IList<T> collection) where T : struct
+        /// <typeparam name="T">结构体类型。</typeparam>
+        /// <param name="collection">结构体集合，顺序即输出顺序。</param>
+        /// <returns>长度为「单个结构体大小 × 元素个数」的字节数组；空集合返回空数组。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="collection"/> 为 null</exception>
+        public static byte[] StructsToBytes<T>(IList<T> collection) where T : struct
         {
             if (collection == null)
             {
@@ -575,7 +545,14 @@ namespace Jory.Common
                 {
                     T item = collection[i];
                     Marshal.StructureToPtr(item, ptr, false);
-                    Marshal.Copy(ptr, array, i * size, size);
+                    try
+                    {
+                        Marshal.Copy(ptr, array, i * size, size);
+                    }
+                    finally
+                    {
+                        Marshal.DestroyStructure(ptr, typeof(T));
+                    }
                 }
             }
             finally
@@ -592,14 +569,15 @@ namespace Jory.Common
         #region 数据转换
 
         /// <summary>
-        /// 从索引 0 开始，每 4 字节执行一次大端↔小端转换。
+        /// 以 4 字节为一组反转组内字节顺序，用于 32 位字的端序互换。
         /// </summary>
-        /// <param name="source">原始数据。</param>
-        /// <param name="length">需要转换的区域长度；≤0 表示全部。</param>
-        /// <param name="inPlace">true 直接修改并返回原数组；false 返回新数组。</param>
-        /// <param name="reverseTail">当数据长度不是 4 的倍数时，是否把剩余字节顺序整体翻转。</param>
-        /// <returns></returns>
-        public static byte[] SwapEndian32(byte[] source, int length = 0, bool inPlace = true, bool reverseTail = false)
+        /// <param name="source">源数据。</param>
+        /// <param name="length">参与转换的字节数；≤0 表示整个数组。</param>
+        /// <param name="inPlace">true 直接修改 source 并返回同一实例；false 返回新数组。</param>
+        /// <param name="reverseTail">true 时对末尾不足 4 字节的部分整体反转。</param>
+        /// <returns>转换后的数组。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/> 为 null</exception>
+        public static byte[] SwapByteOrderPer4Bytes(byte[] source, int length = 0, bool inPlace = true, bool reverseTail = false)
         {
             if (source == null) throw new ArgumentNullException("source");
 
@@ -609,8 +587,8 @@ namespace Jory.Common
             {
                 fixed (byte* p = target)
                 {
-                    uint* pU32 = (uint*)p;               // 4-byte 对齐视图
-                    int countU32 = effectiveLen >> 2;    // 整除 4 的块数
+                    uint* pU32 = (uint*)p;
+                    int countU32 = effectiveLen >> 2;
 
                     for (int i = 0; i < countU32; i++)
                     {
@@ -621,8 +599,7 @@ namespace Jory.Common
                 }
             }
 
-            // 尾部处理
-            int tailLen = effectiveLen & 3;          // effectiveLen % 4
+            int tailLen = effectiveLen & 3;
             if (tailLen > 0 && reverseTail)
             {
                 int tailStart = effectiveLen - tailLen;
@@ -680,42 +657,31 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 10进制整数转换成十六进制字符串
+        /// 将整数格式化为大写十六进制字符串。
         /// </summary>
-        /// <param name="dataInt">待转换的十进制整数</param>
-        /// <param name="Len">输出最小宽度，不足时左侧补 0，默认 2</param>
-        /// <returns>定宽大写十六进制字符串，实际位数超出宽度时按原位数输出</returns>
-        public static string ToHexString(int dataInt, int Len = 2)
+        /// <param name="value">待格式化的整数。</param>
+        /// <param name="minDigits">最小输出宽度，不足时左侧补 0，默认 2。</param>
+        /// <returns>大写十六进制字符串；实际位数超过宽度时按原位数输出，负数按补码输出。</returns>
+        public static string ToHexString(int value, int minDigits = 2)
         {
-            //string Value16 = Convert.ToString(DataInt, 16);
-            ////补足位数
-            //while (Value16.Length < Len)
-            //{
-            //    Value16 = "0" + Value16;
-            //}
-            ////转换成大写
-            //Value16 = Value16.ToUpper();
-            //return Value16;
-
-            return dataInt.ToString($"X{Len}");
+            return value.ToString($"X{minDigits}");
         }
 
         /// <summary>
-        /// 16进制转Byte数组
+        /// 将十六进制字符串解析为字节数组。忽略空格与连字符，允许 "0x"/"0X" 前缀，
+        /// 有效位数为奇数时在有效内容前补 0。
         /// </summary>
-        /// <param name="hex"></param>
-        /// <returns></returns>
-        public static byte[] HexToByteArray(string hex)
+        /// <param name="hex">十六进制字符串。</param>
+        /// <returns>解析出的字节数组；空输入、仅前缀或含非法字符时返回空数组。</returns>
+        public static byte[] HexToBytes(string hex)
         {
             if (string.IsNullOrEmpty(hex))
             {
                 return new byte[0];
             }
 
-            // 1. 去除空格和连字符
             hex = hex.Replace(" ", "").Replace("-", "");
 
-            // 2. 检查并跳过 "0x" 或 "0X" 前缀
             int startIndex = 0;
             if (hex.Length >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X'))
             {
@@ -728,7 +694,6 @@ namespace Jory.Common
                 return new byte[0];
             }
 
-            // 3. 奇数长度补0（在有效内容前面补0，而不是整个字符串前面）
             if (effectiveLength % 2 != 0)
             {
                 hex = hex.Insert(startIndex, "0");
@@ -738,16 +703,13 @@ namespace Jory.Common
             byte[] buff = new byte[effectiveLength / 2];
             int index = 0;
 
-            // 4. 单次遍历解析，若遇到非法字符直接返回空数组
             for (int i = startIndex; i < hex.Length; i += 2)
             {
-                // 提取2个字符
                 string byteStr = hex.Substring(i, 2);
 
-                // 校验这两个字符是否为合法的16进制字符
                 if (!IsHexDigit(byteStr[0]) || !IsHexDigit(byteStr[1]))
                 {
-                    return new byte[0]; // 发现非法字符，直接终止并返回空数组
+                    return new byte[0];
                 }
 
                 buff[index] = Convert.ToByte(byteStr, 16);
@@ -758,89 +720,98 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 16进制转ASCII
+        /// 将十六进制字符串按 ASCII 解码为文本，每两个十六进制字符对应一个字节。
         /// </summary>
-        /// <param name="hex"></param>
-        /// <returns></returns>
-        public static string HexToASCII(string hex)
+        /// <param name="hex">十六进制字符串，解析规则同 <see cref="HexToBytes"/>。</param>
+        /// <returns>ASCII 解码结果；0x80 及以上的字节解码为 '?'。</returns>
+        public static string HexToAsciiString(string hex)
         {
-            byte[] buff = HexToByteArray(hex);
+            byte[] buff = HexToBytes(hex);
             string result = Encoding.ASCII.GetString(buff);
             return result;
         }
 
         /// <summary>
-        /// 把整形转换成2个byte的数组,高位在前低位在后,05--&gt;0005
+        /// 将有符号 16 位整数按大端字节序打包为 2 字节，0x0005 → 00 05。
         /// </summary>
-        /// <param name="data"></param>
-        /// <returns></returns>
-        public static byte[] Int16ToBytes(short data)
+        /// <param name="value">待打包的整数。</param>
+        /// <returns>长度固定为 2 的字节数组，高位在前。</returns>
+        public static byte[] ToBigEndianBytes(this short value)
         {
             byte[] array = new byte[2];
-            array[0] = (byte)(data >> 8);
-            array[1] = (byte)data;
+            array[0] = (byte)(value >> 8);
+            array[1] = (byte)value;
             return array;
-
-            //byte[] array = BitConverter.GetBytes(data);
-            //Array.Reverse(array);
-            //return array;
         }
 
         /// <summary>
-        /// 把整形转换成4个byte的数组,高位在前低位在后,05--&gt;00000005
+        /// 将有符号 32 位整数按大端字节序打包为 4 字节，0x00000005 → 00 00 00 05。
         /// </summary>
-        /// <param name="data"></param>
-        /// <returns></returns>
-        public static byte[] Int32ToBytes(int data)
+        /// <param name="value">待打包的整数。</param>
+        /// <returns>长度固定为 4 的字节数组，高位在前。</returns>
+        public static byte[] ToBigEndianBytes(this int value)
         {
             byte[] array = new byte[4];
-            array[0] = (byte)(data >> 24);
-            array[1] = (byte)(data >> 16);
-            array[2] = (byte)(data >> 8);
-            array[3] = (byte)data;
+            array[0] = (byte)(value >> 24);
+            array[1] = (byte)(value >> 16);
+            array[2] = (byte)(value >> 8);
+            array[3] = (byte)value;
             return array;
         }
 
         /// <summary>
-        /// 把数据转换成指定长度的字节数组，高位在前、低位在后。
+        /// 将有符号 64 位整数按大端字节序打包为指定字节数，高位在前。
         /// </summary>
-        /// <param name="data">待转换的整数</param>
-        /// <param name="length">输出字节数，常用 2、4、8，默认 8</param>
-        /// <returns>长度为 length 的字节数组；数据位数超出时高位被截断</returns>
-        public static byte[] Int64ToBytes(long data, int length = 8)
+        /// <param name="value">待打包的整数。</param>
+        /// <param name="byteCount">输出字节数，取值 1 至 8，默认 8。</param>
+        /// <returns>长度为 byteCount 的字节数组；超出该宽度的位被截断。</returns>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="byteCount"/> 不在 1 至 8 范围内</exception>
+        public static byte[] ToBigEndianBytes(this long value, int byteCount = 8)
         {
-            byte[] array = new byte[length];
-            for (int i = 0; i < length; i++)
+            if (byteCount < 1 || byteCount > 8)
             {
-                int shift = (length - i - 1) * 8;
-                array[i] = (byte)(data >> shift);
+                throw new ArgumentOutOfRangeException(nameof(byteCount), "输出字节数取值范围 1 至 8");
+            }
+
+            byte[] array = new byte[byteCount];
+            for (int i = 0; i < byteCount; i++)
+            {
+                int shift = (byteCount - i - 1) * 8;
+                array[i] = (byte)(value >> shift);
             }
 
             return array;
         }
 
         /// <summary>
-        /// 根据起始位置和长度获取byte数组
+        /// 截取字节数组的指定区间，返回新数组，不修改源数组。
         /// </summary>
-        /// <param name="sourceArray"></param>
-        /// <param name="sourceIndex"></param>
-        /// <param name="length"></param>
-        /// <returns></returns>
-        public static byte[] GetRange(this byte[] sourceArray, int sourceIndex, int length)
+        /// <param name="source">源数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度。</param>
+        /// <param name="length">截取字节数，取值 0 至「数组长度 − offset」。</param>
+        /// <returns>截取所得的新数组；length 为 0 时返回空数组。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException">offset 或 length 越界</exception>
+        public static byte[] Slice(this byte[] source, int offset, int length)
         {
-            if (sourceArray == null)
+            if (source == null)
             {
-                throw new ArgumentNullException(nameof(sourceArray));
+                throw new ArgumentNullException(nameof(source));
             }
 
-            if (sourceIndex < 0 || sourceIndex > sourceArray.Length || length < 0)
+            if (offset < 0 || offset > source.Length)
             {
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), "起始点小于0或大于数组长度");
+                throw new ArgumentOutOfRangeException(nameof(offset), "起始下标须在 0 至数组长度之间");
             }
 
-            if (sourceIndex + length > sourceArray.Length)
+            if (length < 0)
             {
-                throw new ArgumentOutOfRangeException(nameof(length), "起始点加截取长度大于数组长度");
+                throw new ArgumentOutOfRangeException(nameof(length), "截取长度不能为负");
+            }
+
+            if (offset + length > source.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length), "起始下标加截取长度超出数组长度");
             }
 
             if (length == 0)
@@ -848,66 +819,74 @@ namespace Jory.Common
                 return new byte[0];
             }
 
-            byte[] destinationArray = new byte[length];
-            Buffer.BlockCopy(sourceArray, sourceIndex, destinationArray, 0, length);
-            return destinationArray;
+            byte[] destination = new byte[length];
+            Buffer.BlockCopy(source, offset, destination, 0, length);
+            return destination;
         }
 
         /// <summary>
-        /// 根据起始位置和长度获取数组
+        /// 截取一维数组的指定区间，返回同元素类型的新数组，不修改源数组。
         /// </summary>
-        /// <param name="sourceArray"></param>
-        /// <param name="sourceIndex"></param>
-        /// <param name="length"></param>
-        /// <returns></returns>
-        public static Array GetRange(this Array sourceArray, int sourceIndex, int length)
+        /// <typeparam name="T">数组元素类型。</typeparam>
+        /// <param name="source">源数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度。</param>
+        /// <param name="length">截取元素个数，取值 0 至「数组长度 − offset」。</param>
+        /// <returns>截取所得的新数组；length 为 0 时返回空数组。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="source"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException">offset 或 length 越界</exception>
+        public static T[] Slice<T>(this T[] source, int offset, int length)
         {
-            if (sourceArray == null)
+            if (source == null)
             {
-                throw new ArgumentNullException(nameof(sourceArray));
+                throw new ArgumentNullException(nameof(source));
             }
 
-            if (sourceIndex < 0 || sourceIndex > sourceArray.Length || length < 0)
+            if (offset < 0 || offset > source.Length)
             {
-                throw new ArgumentOutOfRangeException(nameof(sourceIndex), "起始点小于0或大于数组长度");
+                throw new ArgumentOutOfRangeException(nameof(offset), "起始下标须在 0 至数组长度之间");
             }
 
-            if (sourceIndex + length > sourceArray.Length)
+            if (length < 0)
             {
-                throw new ArgumentOutOfRangeException(nameof(length), "起始点加截取长度大于数组长度");
+                throw new ArgumentOutOfRangeException(nameof(length), "截取长度不能为负");
             }
 
-            Array destinationArray = Array.CreateInstance(sourceArray.GetType().GetElementType(), length);
-            Array.Copy(sourceArray, sourceIndex, destinationArray, 0, length);
-            return destinationArray;
+            if (offset + length > source.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(length), "起始下标加截取长度超出数组长度");
+            }
+
+            T[] destination = new T[length];
+            Array.Copy(source, offset, destination, 0, length);
+            return destination;
         }
 
         #region Byte[]操作
 
         /// <summary>
-        /// 将当前System.Byte对象的值转换为它的等效16进制字符串表示形式。
+        /// 将字节格式化为两位大写十六进制字符串。
         /// </summary>
-        /// <param name="b">一个System.Byte对象</param>
-        /// <returns>返回转换后等效的16进制的字符串</returns>
-        public static string ToHexStr(this byte b)
+        /// <param name="value">待格式化的字节。</param>
+        /// <returns>固定两位大写十六进制字符串，例如 0x0A → "0A"。</returns>
+        public static string ToHexString(this byte value)
         {
-            return b.ToString("X2");
+            return value.ToString("X2");
         }
 
         /// <summary>
-        /// 将此实例的字节集合转成为它的等效的16进制字符串表示形式。
+        /// 将字节序列拼接为十六进制字符串，每个字节固定两位大写。
         /// </summary>
-        /// <param name="array">字节集合</param>
-        /// <param name="separator">字节之间的分隔符，为空时直接拼接</param>
-        /// <returns>返回转换后等效的16进制的字符串；集合为 null 时返回空串</returns>
-        public static string ToHexStr(this IEnumerable<byte> array, string separator = "")
+        /// <param name="values">字节序列，null 视为空序列。</param>
+        /// <param name="separator">字节之间的分隔符，为空时直接拼接。</param>
+        /// <returns>拼接后的十六进制字符串；空序列返回空串。</returns>
+        public static string ToHexString(this IEnumerable<byte> values, string separator = "")
         {
-            if (array == null)
+            if (values == null)
                 return string.Empty;
 
             StringBuilder sb = new StringBuilder();
             bool isFirst = true;
-            foreach (byte b in array)
+            foreach (byte b in values)
             {
                 if (!isFirst && !string.IsNullOrEmpty(separator))
                 {
@@ -921,84 +900,61 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 把byte数组转化为short，采用大端字节序，与C#相反
+        /// 从指定偏移按大端字节序读取 16 位有符号整数；可用字节不足 2 个时按实际长度换算。
         /// </summary>
-        /// <param name="array"></param>
-        /// <param name="begIndex"></param>
-        /// <returns></returns>
-        public static short ToBigEndianInt16(this byte[] array, int begIndex = 0)
-        {
-            if (begIndex + 2 <= array.Length)
-            {
-                //高位在前
-                return (short)(array[begIndex] << 8 | array[begIndex + 1]);
-            }
-            else if (begIndex == array.Length - 1)
-            {
-                return array[begIndex];
-            }
-            else
-            {
-                return 0;
-            }
-        }
-
-        /// <summary>
-        /// byte数据转换成整形,高位在前
-        /// </summary>
-        /// <param name="data">源字节数组</param>
-        /// <param name="begIndex">起始下标，默认 0</param>
-        /// <returns>转换结果；可用字节不足 4 个时按实际长度换算</returns>
+        /// <param name="data">源字节数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度减 1。</param>
+        /// <returns>读取结果。</returns>
         /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="begIndex"/> 超出数组下标范围</exception>
-        public static int ToBigEndianInt32(this byte[] data, int begIndex = 0)
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 为负或不小于数组长度</exception>
+        public static short ReadBigEndianInt16(this byte[] data, int offset = 0)
         {
             if (data == null)
             {
-                throw new ArgumentNullException("data");
+                throw new ArgumentNullException(nameof(data));
             }
 
-            if (begIndex < 0 || begIndex >= data.Length)
-                throw new ArgumentOutOfRangeException(nameof(begIndex));
+            if (offset < 0 || offset >= data.Length)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            }
 
-            int length = data.Length - begIndex > 4 ? 4 : data.Length - begIndex;
+            int length = data.Length - offset > 2 ? 2 : data.Length - offset;
+            int result = 0;
+
+            for (int i = 0; i < length; i++)
+            {
+                result = result | (data[i + offset] << ((length - i - 1) * 8));
+            }
+
+            return (short)result;
+        }
+
+        /// <summary>
+        /// 从指定偏移按大端字节序读取 32 位有符号整数；可用字节不足 4 个时按实际长度换算。
+        /// </summary>
+        /// <param name="data">源字节数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度减 1。</param>
+        /// <returns>读取结果。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 为负或不小于数组长度</exception>
+        public static int ReadBigEndianInt32(this byte[] data, int offset = 0)
+        {
+            if (data == null)
+            {
+                throw new ArgumentNullException(nameof(data));
+            }
+
+            if (offset < 0 || offset >= data.Length)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+
+            int length = data.Length - offset > 4 ? 4 : data.Length - offset;
 
             int result = 0;
 
             for (int i = 0; i < length; i++)
             {
-                byte dValue = data[i + begIndex];
-                result = result |(dValue << ((length - i - 1) * 8));
-            }
-
-            return result;
-        }
-
-        /// <summary>
-        /// byte数据转换成int64
-        /// </summary>
-        /// <param name="data">源字节数组</param>
-        /// <param name="begIndex">起始下标，默认 0</param>
-        /// <returns>转换结果；可用字节不足 8 个时按实际长度换算</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
-        /// <exception cref="ArgumentOutOfRangeException"><paramref name="begIndex"/> 超出数组下标范围</exception>
-        public static long ToBigEndianInt64(this byte[] data, int begIndex = 0)
-        {
-            if (data == null)
-            {
-                throw new ArgumentNullException("data");
-            }
-
-            if (begIndex < 0 || begIndex >= data.Length)
-                throw new ArgumentOutOfRangeException(nameof(begIndex));
-
-            int length = data.Length - begIndex > 8 ? 8 : data.Length - begIndex;
-
-            long result = 0;
-
-            for (int i = 0; i < length; i++)
-            {
-                long dValue = data[i + begIndex];
+                byte dValue = data[i + offset];
                 result = result | (dValue << ((length - i - 1) * 8));
             }
 
@@ -1006,39 +962,75 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 将字节数组按大端字节序转换为 64 位无符号整数（UInt64）。
+        /// 从指定偏移按大端字节序读取 64 位有符号整数；可用字节不足 8 个时按实际长度换算。
         /// </summary>
-        /// <param name="data">字节数组（一般应为 8 字节，不足时按实际长度读取）。</param>
-        /// <returns>转换后的 UInt64 值。</returns>
-        public static ulong ToBigEndianUInt64(this byte[] data)
+        /// <param name="data">源字节数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度减 1。</param>
+        /// <returns>读取结果。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 为负或不小于数组长度</exception>
+        public static long ReadBigEndianInt64(this byte[] data, int offset = 0)
         {
-            return (ulong)data.ToBigEndianInt64();
+            if (data == null)
+            {
+                throw new ArgumentNullException(nameof(data));
+            }
+
+            if (offset < 0 || offset >= data.Length)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+
+            int length = data.Length - offset > 8 ? 8 : data.Length - offset;
+
+            long result = 0;
+
+            for (int i = 0; i < length; i++)
+            {
+                long dValue = data[i + offset];
+                result = result | (dValue << ((length - i - 1) * 8));
+            }
+
+            return result;
         }
 
         /// <summary>
-        /// 把指定位置和长度的byte数组转换成整形,高位在前,指定长度不能大于4
+        /// 从指定偏移按大端字节序读取 64 位无符号整数；可用字节不足 8 个时按实际长度换算。
         /// </summary>
-        /// <param name="array"></param>
-        /// <param name="begIndex"></param>
-        /// <param name="length"></param>
-        /// <returns></returns>
-        public static int SubarrayToBigEndianInt32(this byte[] array, int begIndex, int length)
+        /// <param name="data">源字节数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度减 1。</param>
+        /// <returns>读取结果。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 为负或不小于数组长度</exception>
+        public static ulong ReadBigEndianUInt64(this byte[] data, int offset = 0)
         {
-            if (array == null)
+            return (ulong)data.ReadBigEndianInt64(offset);
+        }
+
+        /// <summary>
+        /// 从指定偏移按大端字节序读取指定字节数并转换为 32 位有符号整数。
+        /// </summary>
+        /// <param name="data">源字节数组。</param>
+        /// <param name="offset">起始下标，取值 0 至数组长度。</param>
+        /// <param name="length">读取字节数，取值 1 至 4。</param>
+        /// <returns>读取结果。</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="ArgumentOutOfRangeException">offset 或 length 越界，或 length 大于 4</exception>
+        public static int ReadBigEndianInt32(this byte[] data, int offset, int length)
+        {
+            if (data == null)
             {
-                throw new ArgumentNullException(nameof(array));
+                throw new ArgumentNullException(nameof(data));
             }
 
-            if (begIndex < 0 || length < 0 || length > 4 || begIndex + length > array.Length)
+            if (offset < 0 || length < 1 || length > 4 || offset + length > data.Length)
             {
-                throw new ArgumentOutOfRangeException(nameof(length), "length不能大于4，且起始点加长度不能超过数组长度");
+                throw new ArgumentOutOfRangeException(nameof(length), "length 取值 1 至 4，且起始下标加长度不能超过数组长度");
             }
 
             int result = 0;
 
             for (int i = 0; i < length; i++)
             {
-                byte dValue = array[i + begIndex];
+                byte dValue = data[i + offset];
                 result = result | (dValue << ((length - i - 1) * 8));
             }
 

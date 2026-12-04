@@ -97,7 +97,7 @@ namespace Jory.CommonDemo.Services
         public string ExportToFile(out long fileSize)
         {
             string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "DemoLogs");
-            Functions.CreateDir(dir);
+            Functions.EnsureDirectory(dir);
 
             string path = Path.Combine(dir, "log-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
 

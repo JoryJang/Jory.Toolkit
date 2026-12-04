@@ -62,55 +62,61 @@ namespace Jory.Tests.FunctionsLib
             Console.WriteLine($"测试时间 - Measure: {t1} ms, Execute: {t2} ms");
 
             // ---- 字符串与字符校验 ----
-            Run("01. CharToString", TestCharToString);
-            Run("02. IsDigit(char)", TestIsDigitChar);
-            Run("03. IsDigit(string)", TestIsDigitString);
-            Run("04. IsLetter(char)", TestIsLetterChar);
-            Run("05. IsLetter(string)", TestIsLetterString);
-            Run("06. IsNumericOrLetter", TestIsNumericOrLetter);
-            Run("07. IsValidIPAddress", TestIsValidIPAddress);
-            Run("08. IsValidMacAddress", TestIsValidMacAddress);
-            Run("09. IsHexDigit", TestIsHexDigit);
-            Run("10. IsHexString", TestIsHexString);
-            Run("11. ReverseString", TestReverseString);
-            Run("12. RemoveWhiteSpace", TestRemoveWhiteSpace);
+            Run("01. IsAllDigits", TestIsAllDigits);
+            Run("02. IsAllLetters", TestIsAllLetters);
+            Run("03. IsAlphanumeric", TestIsAlphanumeric);
+            Run("04. IsIPv4Address", TestIsIPv4Address);
+            Run("05. IsMacAddress", TestIsMacAddress);
+            Run("06. IsHexDigit", TestIsHexDigit);
+            Run("07. IsHexSequence", TestIsHexSequence);
+            Run("08. Reverse", TestReverse);
+            Run("09. RemoveWhitespace", TestRemoveWhitespace);
 
             // ---- 数据转换 ----
-            Run("13. BinaryToHexString", TestBinaryToHexString);
-            Run("14. HexToBinaryString", TestHexToBinaryString);
-            Run("15. BinaryToHex 往返对称", TestBinaryHexRoundtrip);
-            Run("16. ToHexString(int,int)", TestToHexString);
-            Run("17. HexToByteArray", TestHexToByteArray);
-            Run("18. HexToASCII", TestHexToASCII);
-            Run("19. Int16ToBytes(大端)", TestInt16ToBytes);
-            Run("20. Int32ToBytes(大端)", TestInt32ToBytes);
-            Run("21. Int64ToBytes(指定长度)", TestInt64ToBytes);
-            Run("22. GetRange(byte[])", TestGetRangeByte);
-            Run("23. ToHexStr(byte)", TestToHexStrSingle);
-            Run("24. ToHexStr(集合+分隔符)", TestToHexStrCollection);
-            Run("25. ToBigEndianInt16", TestToBigEndianInt16);
-            Run("26. ToBigEndianInt32", TestToBigEndianInt32);
-            Run("27. ToBigEndianInt64", TestToBigEndianInt64);
-            Run("28. ToBigEndianUInt64", TestToBigEndianUInt64);
-            Run("29. RangeToInt", TestRangeToInt);
-            Run("30. SwapEndian32(4字节翻转)", TestSwapEndian32Basic);
-            Run("31. SwapEndian32(inPlace/尾部/null)", TestSwapEndian32Options);
+            Run("10. BinaryToHexString", TestBinaryToHexString);
+            Run("11. HexToBinaryString", TestHexToBinaryString);
+            Run("12. BinaryToHex 往返对称", TestBinaryHexRoundtrip);
+            Run("13. ToHexString(int,int)", TestToHexString);
+            Run("14. HexToBytes", TestHexToBytes);
+            Run("15. HexToAsciiString", TestHexToAsciiString);
+            Run("16. ToBigEndianBytes(short)", TestToBigEndianBytesShort);
+            Run("17. ToBigEndianBytes(int)", TestToBigEndianBytesInt);
+            Run("18. ToBigEndianBytes(long,byteCount)", TestToBigEndianBytesLong);
+            Run("19. Slice(byte[])", TestSliceByte);
+            Run("20. ToHexString(byte)", TestToHexStringSingle);
+            Run("21. ToHexString(集合+分隔符)", TestToHexStringCollection);
+            Run("22. ReadBigEndianInt16", TestReadBigEndianInt16);
+            Run("23. ReadBigEndianInt32", TestReadBigEndianInt32);
+            Run("24. ReadBigEndianInt64", TestReadBigEndianInt64);
+            Run("25. ReadBigEndianUInt64", TestReadBigEndianUInt64);
+            Run("26. ReadBigEndianInt32(区间长度)", TestReadBigEndianInt32Range);
+            Run("27. SwapByteOrderPer4Bytes(4字节翻转)", TestSwapByteOrderBasic);
+            Run("28. SwapByteOrderPer4Bytes(inPlace/尾部/null)", TestSwapByteOrderOptions);
 
             // ---- 结构体 Marshal 互转 ----
-            Run("32. StructToBytes/BytesToStruct 往返", TestStructRoundtrip);
-            Run("33. StructCollectionToBytes", TestStructCollectionToBytes);
-            Run("34. BytesToStruct 长度不足返回 default", TestBytesToStructTooShort);
+            Run("29. StructToBytes/BytesToStruct 往返", TestStructRoundtrip);
+            Run("30. StructsToBytes", TestStructsToBytes);
+            Run("31. BytesToStruct 长度不足返回 default", TestBytesToStructTooShort);
 
             // ---- 集合工具 ----
-            Run("35. ToObservableCollection", TestToObservableCollection);
+            Run("32. ToObservableCollection", TestToObservableCollection);
 
             // ---- XML 序列化 ----
-            Run("36. SaveToXml/LoadFromXml 往返", TestXmlRoundtrip);
-            Run("37. LoadFromXml 文件不存在返回 default", TestLoadFromXmlMissing);
+            Run("33. SerializeToXml/DeserializeFromXml 往返", TestXmlRoundtrip);
+            Run("34. DeserializeFromXml 文件不存在返回 default", TestDeserializeFromXmlMissing);
 
             // ---- 文件操作 ----
-            Run("38. CreateDir", TestCreateDir);
-            Run("39. CreateFile", TestCreateFile);
+            Run("35. EnsureDirectory", TestEnsureDirectory);
+            Run("36. EnsureFile", TestEnsureFile);
+
+            // ---- 参数校验与静默失败修复的边界回归 ----
+            Run("37. 正则边界（尾部换行/混合分隔符）", TestRegexBoundaries);
+            Run("38. ToBigEndianBytes(long) 长度校验", TestToBigEndianBytesLongRange);
+            Run("39. ReadBigEndianInt16 参数校验", TestReadBigEndianInt16Validation);
+            Run("40. BytesToStruct 参数校验", TestBytesToStructValidation);
+            Run("41. SerializeToXml 相对路径", TestSerializeToXmlRelativePath);
+            Run("42. InvokeAsyncOnUiThread 无 Application", TestUiDispatchWithoutApplication);
+            Run("43. Struct 互转重复调用", TestStructMarshalRepeated);
 
             Console.WriteLine();
             Console.WriteLine("================================================================");
@@ -205,90 +211,57 @@ namespace Jory.Tests.FunctionsLib
         //  字符串与字符校验
         // ============================================================
 
-        // 01
-        private static void TestCharToString()
+        private static void TestIsAllDigits()
         {
-            AreEqual("A", Functions.CharToString('A'));
-            AreEqual("0", Functions.CharToString('0'));
-            AreEqual("中", Functions.CharToString('中'));
+            IsTrue(Functions.IsAllDigits("12345"));
+            IsTrue(Functions.IsAllDigits("0"));
+            IsFalse(Functions.IsAllDigits("12a45"));
+            IsFalse(Functions.IsAllDigits(""));
+            IsFalse(Functions.IsAllDigits(null));
         }
 
-        // 02
-        private static void TestIsDigitChar()
+        private static void TestIsAllLetters()
         {
-            IsTrue(Functions.IsDigit('0'));
-            IsTrue(Functions.IsDigit('9'));
-            IsFalse(Functions.IsDigit('A'));
-            IsFalse(Functions.IsDigit(' '));
+            IsTrue(Functions.IsAllLetters("Hello"));
+            IsFalse(Functions.IsAllLetters("Hello1"));
+            IsFalse(Functions.IsAllLetters(""));
         }
 
-        // 03
-        private static void TestIsDigitString()
+        private static void TestIsAlphanumeric()
         {
-            IsTrue(Functions.IsDigit("12345"));
-            IsTrue(Functions.IsDigit("0"));
-            IsFalse(Functions.IsDigit("12a45"));
-            IsFalse(Functions.IsDigit(""));
-            IsFalse(Functions.IsDigit(null));
+            IsTrue(Functions.IsAlphanumeric("Abc123"));
+            IsTrue(Functions.IsAlphanumeric("XYZ"));
+            IsTrue(Functions.IsAlphanumeric("456"));
+            IsFalse(Functions.IsAlphanumeric("Abc-123"));
+            IsFalse(Functions.IsAlphanumeric("a b"));
         }
 
-        // 04
-        private static void TestIsLetterChar()
+        private static void TestIsIPv4Address()
         {
-            IsTrue(Functions.IsLetter('A'));
-            IsTrue(Functions.IsLetter('z'));
-            IsTrue(Functions.IsLetter('中'));   // char.IsLetter 对中文返回 true
-            IsFalse(Functions.IsLetter('0'));
-            IsFalse(Functions.IsLetter('-'));
+            IsTrue(Functions.IsIPv4Address("192.168.1.1"));
+            IsTrue(Functions.IsIPv4Address("0.0.0.0"));
+            IsTrue(Functions.IsIPv4Address("255.255.255.255"));
+            IsTrue(Functions.IsIPv4Address("10.0.0.1"));
+            IsFalse(Functions.IsIPv4Address("256.1.1.1"));
+            IsFalse(Functions.IsIPv4Address("1.2.3"));
+            IsFalse(Functions.IsIPv4Address("abc.def.ghi.jkl"));
+            IsFalse(Functions.IsIPv4Address(""));
+            IsFalse(Functions.IsIPv4Address(null));
         }
 
-        // 05
-        private static void TestIsLetterString()
+        private static void TestIsMacAddress()
         {
-            IsTrue(Functions.IsLetter("Hello"));
-            IsFalse(Functions.IsLetter("Hello1"));
-            IsFalse(Functions.IsLetter(""));
-        }
-
-        // 06
-        private static void TestIsNumericOrLetter()
-        {
-            IsTrue(Functions.IsNumericOrLetter("Abc123"));
-            IsTrue(Functions.IsNumericOrLetter("XYZ"));
-            IsTrue(Functions.IsNumericOrLetter("456"));
-            IsFalse(Functions.IsNumericOrLetter("Abc-123"));
-            IsFalse(Functions.IsNumericOrLetter("a b"));
-        }
-
-        // 07
-        private static void TestIsValidIPAddress()
-        {
-            IsTrue(Functions.IsValidIPAddress("192.168.1.1"));
-            IsTrue(Functions.IsValidIPAddress("0.0.0.0"));
-            IsTrue(Functions.IsValidIPAddress("255.255.255.255"));
-            IsTrue(Functions.IsValidIPAddress("10.0.0.1"));
-            IsFalse(Functions.IsValidIPAddress("256.1.1.1"));
-            IsFalse(Functions.IsValidIPAddress("1.2.3"));
-            IsFalse(Functions.IsValidIPAddress("abc.def.ghi.jkl"));
-            IsFalse(Functions.IsValidIPAddress(""));
-            IsFalse(Functions.IsValidIPAddress(null));
-        }
-
-        // 08
-        private static void TestIsValidMacAddress()
-        {
-            IsTrue(Functions.IsValidMacAddress("00:1A:2B:3C:4D:5E"));
-            IsTrue(Functions.IsValidMacAddress("00-1A-2B-3C-4D-5E"));
-            IsTrue(Functions.IsValidMacAddress("00.1A.2B.3C.4D.5E"));
+            IsTrue(Functions.IsMacAddress("00:1A:2B:3C:4D:5E"));
+            IsTrue(Functions.IsMacAddress("00-1A-2B-3C-4D-5E"));
+            IsTrue(Functions.IsMacAddress("00.1A.2B.3C.4D.5E"));
             // 无分隔符不匹配正则（正则要求每段后跟 :/.- 分隔符）
-            IsFalse(Functions.IsValidMacAddress("aabbccddeeff"));
-            IsFalse(Functions.IsValidMacAddress("00:1A:2B:3C:4D"));    // 少一段
-            IsFalse(Functions.IsValidMacAddress("GG:1A:2B:3C:4D:5E")); // 非hex
-            IsFalse(Functions.IsValidMacAddress(""));
-            IsFalse(Functions.IsValidMacAddress(null));
+            IsFalse(Functions.IsMacAddress("aabbccddeeff"));
+            IsFalse(Functions.IsMacAddress("00:1A:2B:3C:4D"));    // 少一段
+            IsFalse(Functions.IsMacAddress("GG:1A:2B:3C:4D:5E")); // 非hex
+            IsFalse(Functions.IsMacAddress(""));
+            IsFalse(Functions.IsMacAddress(null));
         }
 
-        // 09
         private static void TestIsHexDigit()
         {
             IsTrue(Functions.IsHexDigit('0'));
@@ -300,43 +273,39 @@ namespace Jory.Tests.FunctionsLib
             IsFalse(Functions.IsHexDigit(' '));
         }
 
-        // 10
-        private static void TestIsHexString()
+        private static void TestIsHexSequence()
         {
-            IsTrue(Functions.IsHexString("0123456789ABCDEF"));
-            IsTrue(Functions.IsHexString("abcdef"));
-            IsTrue(Functions.IsHexString("0x1F"));
-            IsFalse(Functions.IsHexString("GGGG"));
+            IsTrue(Functions.IsHexSequence("0123456789ABCDEF"));
+            IsTrue(Functions.IsHexSequence("abcdef"));
+            IsTrue(Functions.IsHexSequence("0x1F"));
+            IsFalse(Functions.IsHexSequence("GGGG"));
         }
 
-        // 11
-        private static void TestReverseString()
+        private static void TestReverse()
         {
-            AreEqual("cba", Functions.ReverseString("abc"));
-            AreEqual("", Functions.ReverseString(""));
-            AreEqual("A", Functions.ReverseString("A"));
-            AreEqual("界世好你", Functions.ReverseString("你好世界"));
-            AreEqual("54321", Functions.ReverseString("12345"));
+            AreEqual("cba", Functions.Reverse("abc"));
+            AreEqual("", Functions.Reverse(""));
+            AreEqual("A", Functions.Reverse("A"));
+            AreEqual("界世好你", Functions.Reverse("你好世界"));
+            AreEqual("54321", Functions.Reverse("12345"));
         }
 
-        // 12
-        private static void TestRemoveWhiteSpace()
+        private static void TestRemoveWhitespace()
         {
-            AreEqual("HelloWorld", "Hello World".RemoveWhiteSpace());
-            AreEqual("abc", "  a b c ".RemoveWhiteSpace());
-            AreEqual("abc", "ab\tc".RemoveWhiteSpace());   // 制表符属于空白，被去除
-            AreEqual("", "   ".RemoveWhiteSpace());
-            AreEqual("", "".RemoveWhiteSpace());
+            AreEqual("HelloWorld", "Hello World".RemoveWhitespace());
+            AreEqual("abc", "  a b c ".RemoveWhitespace());
+            AreEqual("abc", "ab\tc".RemoveWhitespace());   // 制表符属于空白，被去除
+            AreEqual("", "   ".RemoveWhitespace());
+            AreEqual("", "".RemoveWhitespace());
             // null 安全
             string n = null;
-            IsNull(n.RemoveWhiteSpace());
+            IsNull(n.RemoveWhitespace());
         }
 
         // ============================================================
         //  数据转换
         // ============================================================
 
-        // 13
         private static void TestBinaryToHexString()
         {
             // 'A' = 0x41 = 01000001
@@ -349,7 +318,6 @@ namespace Jory.Tests.FunctionsLib
             AreEqual("", Functions.BinaryToHexString(null));
         }
 
-        // 14
         private static void TestHexToBinaryString()
         {
             AreEqual("01000001", Functions.HexToBinaryString("41"));
@@ -360,7 +328,6 @@ namespace Jory.Tests.FunctionsLib
             AreEqual("", Functions.HexToBinaryString(""));
         }
 
-        // 15
         private static void TestBinaryHexRoundtrip()
         {
             string bin = "010000010100001001000011";   // "ABC"
@@ -369,7 +336,6 @@ namespace Jory.Tests.FunctionsLib
             AreEqual(bin, back, "二进制->16进制->二进制应往返一致");
         }
 
-        // 16
         private static void TestToHexString()
         {
             AreEqual("FF", Functions.ToHexString(255, 2));
@@ -378,187 +344,169 @@ namespace Jory.Tests.FunctionsLib
             AreEqual("0A", Functions.ToHexString(10, 2));
         }
 
-        // 17
-        private static void TestHexToByteArray()
+        private static void TestHexToBytes()
         {
             CollectionEquals(new byte[] { 0x48, 0x65, 0x6C, 0x6C, 0x6F },
-                Functions.HexToByteArray("48656C6C6F"));
+                Functions.HexToBytes("48656C6C6F"));
             // 含空格减号
             CollectionEquals(new byte[] { 0x48, 0x65 },
-                Functions.HexToByteArray("48 65"));
+                Functions.HexToBytes("48 65"));
             // 奇数长度补前导0
-            CollectionEquals(new byte[] { 0x0F }, Functions.HexToByteArray("F"));
+            CollectionEquals(new byte[] { 0x0F }, Functions.HexToBytes("F"));
             // 非法返回空
-            AreEqual(0, Functions.HexToByteArray("GG").Length);
+            AreEqual(0, Functions.HexToBytes("GG").Length);
             // 空串返回空
-            AreEqual(0, Functions.HexToByteArray("").Length);
+            AreEqual(0, Functions.HexToBytes("").Length);
         }
 
-        // 18
-        private static void TestHexToASCII()
+        private static void TestHexToAsciiString()
         {
-            AreEqual("Hello", Functions.HexToASCII("48656C6C6F"));
-            AreEqual("A", Functions.HexToASCII("41"));
+            AreEqual("Hello", Functions.HexToAsciiString("48656C6C6F"));
+            AreEqual("A", Functions.HexToAsciiString("41"));
         }
 
-        // 19
-        private static void TestInt16ToBytes()
+        private static void TestToBigEndianBytesShort()
         {
-            CollectionEquals(new byte[] { 0x12, 0x34 }, Functions.Int16ToBytes(0x1234));
-            CollectionEquals(new byte[] { 0xFF, 0xFF }, Functions.Int16ToBytes(-1));
-            CollectionEquals(new byte[] { 0x00, 0x00 }, Functions.Int16ToBytes(0));
+            CollectionEquals(new byte[] { 0x12, 0x34 }, Functions.ToBigEndianBytes((short)0x1234));
+            CollectionEquals(new byte[] { 0xFF, 0xFF }, Functions.ToBigEndianBytes((short)-1));
+            CollectionEquals(new byte[] { 0x00, 0x00 }, Functions.ToBigEndianBytes((short)0));
         }
 
-        // 20
-        private static void TestInt32ToBytes()
+        private static void TestToBigEndianBytesInt()
         {
-            CollectionEquals(new byte[] { 0x12, 0x34, 0x56, 0x78 }, Functions.Int32ToBytes(0x12345678));
-            CollectionEquals(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, Functions.Int32ToBytes(-1));
+            CollectionEquals(new byte[] { 0x12, 0x34, 0x56, 0x78 }, Functions.ToBigEndianBytes(0x12345678));
+            CollectionEquals(new byte[] { 0xFF, 0xFF, 0xFF, 0xFF }, Functions.ToBigEndianBytes(-1));
         }
 
-        // 21
-        private static void TestInt64ToBytes()
+        private static void TestToBigEndianBytesLong()
         {
             // 默认8字节
             CollectionEquals(
                 new byte[] { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0 },
-                Functions.Int64ToBytes(0x123456789ABCDEF0));
+                Functions.ToBigEndianBytes(0x123456789ABCDEF0));
             // 指定 length=4，取低4字节
             CollectionEquals(
                 new byte[] { 0x9A, 0xBC, 0xDE, 0xF0 },
-                Functions.Int64ToBytes(0x123456789ABCDEF0, 4));
+                Functions.ToBigEndianBytes(0x123456789ABCDEF0, 4));
             // length=2
-            CollectionEquals(new byte[] { 0xDE, 0xF0 }, Functions.Int64ToBytes(0x123456789ABCDEF0, 2));
+            CollectionEquals(new byte[] { 0xDE, 0xF0 }, Functions.ToBigEndianBytes(0x123456789ABCDEF0, 2));
         }
 
-        // 22
-        private static void TestGetRangeByte()
+        private static void TestSliceByte()
         {
             byte[] src = { 0x01, 0x02, 0x03, 0x04, 0x05 };
-            CollectionEquals(new byte[] { 0x02, 0x03 }, src.GetRange(1, 2));
-            CollectionEquals(new byte[] { 0x05 }, src.GetRange(4, 1));
-            Throws<ArgumentOutOfRangeException>(() => src.GetRange(5, 1), "起始点越界应抛异常");
-            Throws<ArgumentOutOfRangeException>(() => src.GetRange(3, 3), "起始+长度越界应抛异常");
+            CollectionEquals(new byte[] { 0x02, 0x03 }, src.Slice(1, 2));
+            CollectionEquals(new byte[] { 0x05 }, src.Slice(4, 1));
+            Throws<ArgumentOutOfRangeException>(() => src.Slice(5, 1), "起始点越界应抛异常");
+            Throws<ArgumentOutOfRangeException>(() => src.Slice(3, 3), "起始+长度越界应抛异常");
         }
 
-        // 23
-        private static void TestToHexStrSingle()
+        private static void TestToHexStringSingle()
         {
-            AreEqual("AB", ((byte)0xAB).ToHexStr());
-            AreEqual("00", ((byte)0).ToHexStr());
-            AreEqual("FF", ((byte)0xFF).ToHexStr());
+            AreEqual("AB", ((byte)0xAB).ToHexString());
+            AreEqual("00", ((byte)0).ToHexString());
+            AreEqual("FF", ((byte)0xFF).ToHexString());
         }
 
-        // 24
-        private static void TestToHexStrCollection()
+        private static void TestToHexStringCollection()
         {
             byte[] arr = { 0x48, 0x65, 0x6C };
-            // 注意：被测代码 ToHexStr 在 separator 为空时，sb.Length-1 会误截最后一个 hex 字符
-            //（{48,65,6C} 期望 "48656C" 实际 "48656"）。此为 Functions.cs 已知问题，这里记录实际行为。
-            AreEqual("48656C", arr.ToHexStr());
-            AreEqual("48-65-6C", arr.ToHexStr("-"));
-            AreEqual("48 65 6C", arr.ToHexStr(" "));
+            AreEqual("48656C", arr.ToHexString());
+            AreEqual("48-65-6C", arr.ToHexString("-"));
+            AreEqual("48 65 6C", arr.ToHexString(" "));
             // 空集合
-            AreEqual("", new byte[0].ToHexStr());
+            AreEqual("", new byte[0].ToHexString());
         }
 
-        // 25
-        private static void TestToBigEndianInt16()
+        private static void TestReadBigEndianInt16()
         {
-            AreEqual((short)0x1234, new byte[] { 0x12, 0x34 }.ToBigEndianInt16());
-            AreEqual((short)0x1234, new byte[] { 0x00, 0x12, 0x34 }.ToBigEndianInt16(1));
+            AreEqual((short)0x1234, new byte[] { 0x12, 0x34 }.ReadBigEndianInt16());
+            AreEqual((short)0x1234, new byte[] { 0x00, 0x12, 0x34 }.ReadBigEndianInt16(1));
             // 单字节
-            AreEqual((short)0x12, new byte[] { 0x12 }.ToBigEndianInt16());
+            AreEqual((short)0x12, new byte[] { 0x12 }.ReadBigEndianInt16());
             // 负数
-            AreEqual((short)-1, new byte[] { 0xFF, 0xFF }.ToBigEndianInt16());
+            AreEqual((short)-1, new byte[] { 0xFF, 0xFF }.ReadBigEndianInt16());
         }
 
-        // 26
-        private static void TestToBigEndianInt32()
+        private static void TestReadBigEndianInt32()
         {
-            AreEqual(0x12345678, new byte[] { 0x12, 0x34, 0x56, 0x78 }.ToBigEndianInt32());
+            AreEqual(0x12345678, new byte[] { 0x12, 0x34, 0x56, 0x78 }.ReadBigEndianInt32());
             // 不足4字节取实际
-            AreEqual(0x1234, new byte[] { 0x12, 0x34 }.ToBigEndianInt32());
+            AreEqual(0x1234, new byte[] { 0x12, 0x34 }.ReadBigEndianInt32());
             // 带 startIndex
-            AreEqual(0x345678, new byte[] { 0x12, 0x34, 0x56, 0x78 }.ToBigEndianInt32(1));
+            AreEqual(0x345678, new byte[] { 0x12, 0x34, 0x56, 0x78 }.ReadBigEndianInt32(1));
             // null
-            Throws<ArgumentNullException>(() => ((byte[])null).ToBigEndianInt32());
+            Throws<ArgumentNullException>(() => ((byte[])null).ReadBigEndianInt32());
             // 越界 startIndex
-            Throws<ArgumentOutOfRangeException>(() => new byte[] { 0x01 }.ToBigEndianInt32(5));
+            Throws<ArgumentOutOfRangeException>(() => new byte[] { 0x01 }.ReadBigEndianInt32(5));
         }
 
-        // 27
-        private static void TestToBigEndianInt64()
+        private static void TestReadBigEndianInt64()
         {
             AreEqual(0x123456789ABCDEF0L,
-                new byte[] { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0 }.ToBigEndianInt64());
+                new byte[] { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0 }.ReadBigEndianInt64());
             // 不足8字节
-            AreEqual(0x1234L, new byte[] { 0x12, 0x34 }.ToBigEndianInt64());
-            Throws<ArgumentNullException>(() => ((byte[])null).ToBigEndianInt64());
+            AreEqual(0x1234L, new byte[] { 0x12, 0x34 }.ReadBigEndianInt64());
+            Throws<ArgumentNullException>(() => ((byte[])null).ReadBigEndianInt64());
         }
 
-        // 28
-        private static void TestToBigEndianUInt64()
+        private static void TestReadBigEndianUInt64()
         {
             AreEqual(0x123456789ABCDEF0UL,
-                new byte[] { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0 }.ToBigEndianUInt64());
+                new byte[] { 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xDE, 0xF0 }.ReadBigEndianUInt64());
             // 最高位为1（对应 long.MinValue），转 ulong 应为大正数
             AreEqual(0x8000000000000000UL,
-                new byte[] { 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }.ToBigEndianUInt64());
+                new byte[] { 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }.ReadBigEndianUInt64());
         }
 
-        // 29
-        private static void TestRangeToInt()
+        private static void TestReadBigEndianInt32Range()
         {
-            AreEqual(0x1234, new byte[] { 0x12, 0x34, 0x56 }.SubarrayToBigEndianInt32(0, 2));
-            AreEqual(0x3456, new byte[] { 0x12, 0x34, 0x56 }.SubarrayToBigEndianInt32(1, 2));
-            AreEqual(0x56, new byte[] { 0x12, 0x34, 0x56 }.SubarrayToBigEndianInt32(2, 1));
+            AreEqual(0x1234, new byte[] { 0x12, 0x34, 0x56 }.ReadBigEndianInt32(0, 2));
+            AreEqual(0x3456, new byte[] { 0x12, 0x34, 0x56 }.ReadBigEndianInt32(1, 2));
+            AreEqual(0x56, new byte[] { 0x12, 0x34, 0x56 }.ReadBigEndianInt32(2, 1));
             // length>4 抛异常
-            Throws<ArgumentOutOfRangeException>(() => new byte[] { 1, 2, 3, 4, 5 }.SubarrayToBigEndianInt32(0, 5));
+            Throws<ArgumentOutOfRangeException>(() => new byte[] { 1, 2, 3, 4, 5 }.ReadBigEndianInt32(0, 5));
             // 越界
-            Throws<ArgumentOutOfRangeException>(() => new byte[] { 1, 2 }.SubarrayToBigEndianInt32(0, 3));
+            Throws<ArgumentOutOfRangeException>(() => new byte[] { 1, 2 }.ReadBigEndianInt32(0, 3));
         }
 
-        // 30
-        private static void TestSwapEndian32Basic()
+        private static void TestSwapByteOrderBasic()
         {
             // 4字节翻转
             CollectionEquals(new byte[] { 0x78, 0x56, 0x34, 0x12 },
-                Functions.SwapEndian32(new byte[] { 0x12, 0x34, 0x56, 0x78 }));
+                Functions.SwapByteOrderPer4Bytes(new byte[] { 0x12, 0x34, 0x56, 0x78 }));
             // 8字节 = 两组4字节各翻转
             CollectionEquals(new byte[] { 0x44, 0x33, 0x22, 0x11, 0x88, 0x77, 0x66, 0x55 },
-                Functions.SwapEndian32(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 }));
+                Functions.SwapByteOrderPer4Bytes(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88 }));
         }
 
-        // 31
-        private static void TestSwapEndian32Options()
+        private static void TestSwapByteOrderOptions()
         {
             byte[] src = { 0x11, 0x22, 0x33, 0x44 };
             // inPlace=false 返回新数组，原数组不变
-            byte[] result = Functions.SwapEndian32(src, 0, false);
+            byte[] result = Functions.SwapByteOrderPer4Bytes(src, 0, false);
             CollectionEquals(new byte[] { 0x44, 0x33, 0x22, 0x11 }, result);
             CollectionEquals(new byte[] { 0x11, 0x22, 0x33, 0x44 }, src, "inPlace=false 不应修改原数组");
 
             // reverseTail：尾部非4倍数部分反转
             byte[] src2 = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66 };
-            byte[] r2 = Functions.SwapEndian32(src2, 0, false, true);
+            byte[] r2 = Functions.SwapByteOrderPer4Bytes(src2, 0, false, true);
             // 前4字节翻转 -> 44 33 22 11；尾部2字节反转 -> 66 55
             CollectionEquals(new byte[] { 0x44, 0x33, 0x22, 0x11, 0x66, 0x55 }, r2);
 
             // length 限制
-            byte[] r3 = Functions.SwapEndian32(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x99 }, 4, false);
+            byte[] r3 = Functions.SwapByteOrderPer4Bytes(new byte[] { 0x11, 0x22, 0x33, 0x44, 0x99 }, 4, false);
             // 只翻转前4字节，第5字节不变
             CollectionEquals(new byte[] { 0x44, 0x33, 0x22, 0x11, 0x99 }, r3);
 
             // null 抛异常
-            Throws<ArgumentNullException>(() => Functions.SwapEndian32(null));
+            Throws<ArgumentNullException>(() => Functions.SwapByteOrderPer4Bytes(null));
         }
 
         // ============================================================
         //  结构体 Marshal 互转
         // ============================================================
 
-        // 32
         private static void TestStructRoundtrip()
         {
             var s = new TestStruct { X = 0x12345678, Y = 0x1234 };
@@ -571,8 +519,7 @@ namespace Jory.Tests.FunctionsLib
             AreEqual(s.Y, back.Y);
         }
 
-        // 33
-        private static void TestStructCollectionToBytes()
+        private static void TestStructsToBytes()
         {
             var list = new List<TestStruct>
             {
@@ -580,7 +527,7 @@ namespace Jory.Tests.FunctionsLib
                 new TestStruct { X = 2, Y = 20 },
                 new TestStruct { X = 3, Y = 30 },
             };
-            byte[] bytes = Functions.StructCollectionToBytes(list);
+            byte[] bytes = Functions.StructsToBytes(list);
             AreEqual(6 * 3, bytes.Length);   // 每个结构体6字节
 
             // 验证第一个结构体
@@ -593,12 +540,11 @@ namespace Jory.Tests.FunctionsLib
             AreEqual(30, third.Y);
 
             // 空集合返回空数组
-            AreEqual(0, Functions.StructCollectionToBytes(new List<TestStruct>()).Length);
+            AreEqual(0, Functions.StructsToBytes(new List<TestStruct>()).Length);
             // null 抛异常
-            Throws<ArgumentNullException>(() => Functions.StructCollectionToBytes((IList<TestStruct>)null));
+            Throws<ArgumentNullException>(() => Functions.StructsToBytes((IList<TestStruct>)null));
         }
 
-        // 34
         private static void TestBytesToStructTooShort()
         {
             // 字节长度不足时返回 default(T)
@@ -611,7 +557,6 @@ namespace Jory.Tests.FunctionsLib
         //  集合工具
         // ============================================================
 
-        // 35
         private static void TestToObservableCollection()
         {
             var list = new List<int> { 1, 2, 3 };
@@ -630,14 +575,13 @@ namespace Jory.Tests.FunctionsLib
         //  XML 序列化
         // ============================================================
 
-        // 36
         private static void TestXmlRoundtrip()
         {
             string tmpDir = Path.Combine(Path.GetTempPath(), "JoryTests_" + Guid.NewGuid().ToString("N"));
             string path = Path.Combine(tmpDir, "sample.xml");
             try
             {
-                Functions.CreateDir(tmpDir);
+                Functions.EnsureDirectory(tmpDir);
                 var sample = new XmlSample("张三", 30);
                 IsTrue(Functions.SerializeToXml(sample, path));
                 IsTrue(File.Exists(path));
@@ -654,8 +598,7 @@ namespace Jory.Tests.FunctionsLib
             }
         }
 
-        // 37
-        private static void TestLoadFromXmlMissing()
+        private static void TestDeserializeFromXmlMissing()
         {
             string missing = Path.Combine(Path.GetTempPath(), "not_exist_" + Guid.NewGuid().ToString("N") + ".xml");
             var result = Functions.DeserializeFromXml<XmlSample>(missing);
@@ -666,17 +609,16 @@ namespace Jory.Tests.FunctionsLib
         //  文件操作
         // ============================================================
 
-        // 38
-        private static void TestCreateDir()
+        private static void TestEnsureDirectory()
         {
             string dir = Path.Combine(Path.GetTempPath(), "JoryDirTest_" + Guid.NewGuid().ToString("N"));
             try
             {
                 IsFalse(Directory.Exists(dir));
-                IsTrue(Functions.CreateDir(dir));
+                IsTrue(Functions.EnsureDirectory(dir));
                 IsTrue(Directory.Exists(dir));
                 // 重复创建不报错
-                IsTrue(Functions.CreateDir(dir));
+                IsTrue(Functions.EnsureDirectory(dir));
             }
             finally
             {
@@ -684,25 +626,105 @@ namespace Jory.Tests.FunctionsLib
             }
         }
 
-        // 39
-        private static void TestCreateFile()
+        private static void TestEnsureFile()
         {
             string dir = Path.Combine(Path.GetTempPath(), "JoryFileTest_" + Guid.NewGuid().ToString("N"));
             string file = Path.Combine(dir, "new.txt");
             try
             {
-                Functions.CreateDir(dir);
+                Functions.EnsureDirectory(dir);
                 IsFalse(File.Exists(file));
-                IsTrue(Functions.CreateFile(file));
+                IsTrue(Functions.EnsureFile(file));
                 IsTrue(File.Exists(file));
                 // 重复创建不报错
-                IsTrue(Functions.CreateFile(file));
+                IsTrue(Functions.EnsureFile(file));
             }
             finally
             {
                 if (File.Exists(file)) File.Delete(file);
                 if (Directory.Exists(dir)) Directory.Delete(dir, true);
             }
+        }
+
+        // ============================================================
+        //  参数校验与静默失败修复的边界回归
+        // ============================================================
+
+        private static void TestRegexBoundaries()
+        {
+            IsFalse(Functions.IsIPv4Address("192.168.1.1\n"));
+            IsTrue(Functions.IsIPv4Address("192.168.1.1"));
+            IsFalse(Functions.IsMacAddress("00:1A:2B:3C:4D:5E\n"));
+            IsFalse(Functions.IsMacAddress("00:1A-2B.3C:4D-5E"));
+            IsTrue(Functions.IsMacAddress("00:1A:2B:3C:4D:5E"));
+            IsTrue(Functions.IsMacAddress("00-1A-2B-3C-4D-5E"));
+            IsTrue(Functions.IsMacAddress("00.1A.2B.3C.4D.5E"));
+        }
+
+        private static void TestToBigEndianBytesLongRange()
+        {
+            Throws<ArgumentOutOfRangeException>(() => Functions.ToBigEndianBytes(1L, 0));
+            Throws<ArgumentOutOfRangeException>(() => Functions.ToBigEndianBytes(1L, 9));
+            Throws<ArgumentOutOfRangeException>(() => Functions.ToBigEndianBytes(1L, -1));
+            AreEqual(1, Functions.ToBigEndianBytes(0x12L, 1).Length);
+            AreEqual(8, Functions.ToBigEndianBytes(0x12L).Length);
+        }
+
+        private static void TestReadBigEndianInt16Validation()
+        {
+            Throws<ArgumentNullException>(() => ((byte[])null).ReadBigEndianInt16());
+            Throws<ArgumentOutOfRangeException>(() => new byte[] { 0x01 }.ReadBigEndianInt16(5));
+            Throws<ArgumentOutOfRangeException>(() => new byte[] { 0x01 }.ReadBigEndianInt16(-1));
+            AreEqual((short)0x12, new byte[] { 0x12 }.ReadBigEndianInt16());
+            AreEqual((short)-1, new byte[] { 0xFF, 0xFF }.ReadBigEndianInt16());
+        }
+
+        private static void TestBytesToStructValidation()
+        {
+            Throws<ArgumentNullException>(() => Functions.BytesToStruct<TestStruct>(null));
+            Throws<ArgumentOutOfRangeException>(() => Functions.BytesToStruct<TestStruct>(new byte[6], -1));
+            Throws<ArgumentOutOfRangeException>(() => Functions.BytesToStruct<TestStruct>(new byte[6], 7));
+            AreEqual(default(TestStruct), Functions.BytesToStruct<TestStruct>(new byte[6], 6));
+        }
+
+        private static void TestSerializeToXmlRelativePath()
+        {
+            string name = "JoryTests_relative_" + Guid.NewGuid().ToString("N") + ".xml";
+            try
+            {
+                IsTrue(Functions.SerializeToXml(new XmlSample("相对路径", 7), name));
+                IsTrue(File.Exists(name));
+                var loaded = Functions.DeserializeFromXml<XmlSample>(name);
+                IsNotNull(loaded);
+                AreEqual("相对路径", loaded.Name);
+            }
+            finally
+            {
+                if (File.Exists(name)) File.Delete(name);
+            }
+        }
+
+        private static void TestUiDispatchWithoutApplication()
+        {
+            bool invoked = false;
+            Functions.InvokeAsyncOnUiThread(() => invoked = true);
+            IsTrue(invoked, "无 Application 时应直接执行 action");
+            Functions.InvokeOnUiThread(() => invoked = false);
+            IsFalse(invoked, "同步版行为保持一致");
+        }
+
+        private static void TestStructMarshalRepeated()
+        {
+            var s = new TestStruct { X = 0x11223344, Y = 0x5566 };
+            for (int i = 0; i < 200; i++)
+            {
+                byte[] bytes = Functions.StructToBytes(s);
+                AreEqual(6, bytes.Length);
+                AreEqual(s.X, Functions.BytesToStruct<TestStruct>(bytes).X);
+            }
+
+            var list = new List<TestStruct> { s, s, s };
+            AreEqual(18, Functions.StructsToBytes(list).Length);
         }
 
         // ------------------------------------------------------------

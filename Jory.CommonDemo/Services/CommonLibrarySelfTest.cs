@@ -43,30 +43,29 @@ namespace Jory.CommonDemo.Services
 
             Case("Functions 字符串校验", () =>
             {
-                bool ip = Functions.IsValidIPAddress("192.168.1.10");
-                bool mac = Functions.IsValidMacAddress("00-11-22-33-44-55");
-                bool hex = Functions.IsHexString("DEADBEEF");
-                bool digit = Functions.IsDigit("12345");
-                bool letter = Functions.IsLetter("abc");
-                bool mix = Functions.IsNumericOrLetter("a1b2");
+                bool ip = Functions.IsIPv4Address("192.168.1.10");
+                bool mac = Functions.IsMacAddress("00-11-22-33-44-55");
+                bool hex = Functions.IsHexSequence("DEADBEEF");
+                bool digit = Functions.IsAllDigits("12345");
+                bool letter = Functions.IsAllLetters("abc");
+                bool mix = Functions.IsAlphanumeric("a1b2");
                 return Expect(ip && mac && hex && digit && letter && mix,
                     string.Format("IP={0} MAC={1} HEX={2} 数字={3} 字母={4} 混合={5}", ip, mac, hex, digit, letter, mix));
             });
 
             Case("Functions 字符串处理", () =>
             {
-                string reversed = Functions.ReverseString("ABC");
-                string trimmed = " a b\tc ".RemoveWhiteSpace();
-                string ch = Functions.CharToString('Z');
-                return Expect(reversed == "CBA" && trimmed == "abc" && ch == "Z",
-                    string.Format("Reverse={0} 去空白={1} CharToString={2}", reversed, trimmed, ch));
+                string reversed = Functions.Reverse("ABC");
+                string trimmed = " a b\tc ".RemoveWhitespace();
+                return Expect(reversed == "CBA" && trimmed == "abc",
+                    string.Format("Reverse={0} 去空白={1}", reversed, trimmed));
             });
 
             Case("Functions Hex 转换", () =>
             {
-                byte[] bytes = Functions.HexToByteArray("0x0A-FF 10");
-                string hex = bytes.ToHexStr(" ");
-                string ascii = Functions.HexToASCII("414243");
+                byte[] bytes = Functions.HexToBytes("0x0A-FF 10");
+                string hex = bytes.ToHexString(" ");
+                string ascii = Functions.HexToAsciiString("414243");
                 string binary = Functions.HexToBinaryString("0F");
                 string backToHex = Functions.BinaryToHexString("00001111");
                 string formatted = Functions.ToHexString(255, 4);
@@ -79,18 +78,18 @@ namespace Jory.CommonDemo.Services
 
             Case("Functions 字节序打包", () =>
             {
-                byte[] i16 = Functions.Int16ToBytes(0x1234);
-                byte[] i32 = Functions.Int32ToBytes(0x01020304);
-                int roundTrip = i32.ToBigEndianInt32();
-                short roundTrip16 = i16.ToBigEndianInt16();
-                byte[] slice = i32.GetRange(1, 2);
-                byte[] swapped = Functions.SwapEndian32((byte[])i32.Clone());
+                byte[] i16 = Functions.ToBigEndianBytes((short)0x1234);
+                byte[] i32 = Functions.ToBigEndianBytes(0x01020304);
+                int roundTrip = i32.ReadBigEndianInt32();
+                short roundTrip16 = i16.ReadBigEndianInt16();
+                byte[] slice = i32.Slice(1, 2);
+                byte[] swapped = Functions.SwapByteOrderPer4Bytes((byte[])i32.Clone());
 
                 return Expect(roundTrip == 0x01020304 && roundTrip16 == 0x1234
-                              && slice.ToHexStr(" ") == "02 03" && swapped.ToHexStr(" ") == "04 03 02 01",
+                              && slice.ToHexString(" ") == "02 03" && swapped.ToHexString(" ") == "04 03 02 01",
                     string.Format("I16={0} I32={1} 解析={2}/{3} 切片={4} 交换={5}",
-                        i16.ToHexStr(" "), i32.ToHexStr(" "), roundTrip, roundTrip16,
-                        slice.ToHexStr(" "), swapped.ToHexStr(" ")));
+                        i16.ToHexString(" "), i32.ToHexString(" "), roundTrip, roundTrip16,
+                        slice.ToHexString(" "), swapped.ToHexString(" ")));
             });
 
             Case("Functions 结构体互转", () =>
@@ -116,10 +115,10 @@ namespace Jory.CommonDemo.Services
                 bool switched = ReferenceEquals(EndianConverter.Default, EndianConverter.BigEndian);
                 EndianConverter.DefaultEndianType = original;
 
-                return Expect(big.ToHexStr(" ") == "01 02 03 04" && bigValue == 0x01020304
+                return Expect(big.ToHexString(" ") == "01 02 03 04" && bigValue == 0x01020304
                               && d == 1.5 && unpacked == 123.456m && switched,
                     string.Format("Big={0} 解析={1} Little={2} Double={3} Decimal={4} Default切换={5}",
-                        big.ToHexStr(" "), bigValue, little.ToHexStr(" "), d, unpacked, switched));
+                        big.ToHexString(" "), bigValue, little.ToHexString(" "), d, unpacked, switched));
             });
 
             Case("StopwatchHelper 计时", () =>
@@ -153,7 +152,7 @@ namespace Jory.CommonDemo.Services
             Case("FileHelper 文本编码往返", () =>
             {
                 string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "DemoLogs", "selftest");
-                Functions.CreateDir(dir);
+                Functions.EnsureDirectory(dir);
 
                 string path = Path.Combine(dir, "probe.txt");
                 if (File.Exists(path)) File.Delete(path);
@@ -182,7 +181,7 @@ namespace Jory.CommonDemo.Services
             Case("INIFile 读写与键枚举", () =>
             {
                 string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "DemoLogs", "selftest");
-                Functions.CreateDir(dir);
+                Functions.EnsureDirectory(dir);
 
                 string path = Path.Combine(dir, "probe.ini");
                 if (File.Exists(path)) File.Delete(path);
@@ -224,7 +223,7 @@ namespace Jory.CommonDemo.Services
             Case("Functions XML 序列化 / XmlHelper", () =>
             {
                 string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "DemoLogs", "selftest");
-                Functions.CreateDir(dir);
+                Functions.EnsureDirectory(dir);
 
                 string path = Path.Combine(dir, "options.xml");
                 var options = new DemoOptions { TcpServerPort = 9001, UdpLocalPort = 9002 };
