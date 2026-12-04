@@ -9,6 +9,8 @@
 
 两个库按需引用、互不依赖（Demo 同时用到两者）。适用于 WPF / WinForms / 控制台程序，尤其适合工业上位机、设备监控类软件的基础层。
 
+> **建议先读 `Jory.IOC`**：它是整个工具集的装配底座，决定对象如何创建、依赖如何传递、生命周期由谁管理。`Jory.ToolkitDemo` 的五个通信面板全部由容器组装；即使不使用其它模块，也可以只引入 `Jory.Common.dll` 获得一个零第三方依赖的 DI 容器。
+
 > 仓库地址：https://github.com/JoryJang/Jory.Toolkit
 
 ---
@@ -21,6 +23,13 @@
 - [命名空间速查](#命名空间速查)
 - [Jory.Common 模块](#jorycommon-模块)
   - [IOC 依赖注入容器](#1-ioc-依赖注入容器joryioc)
+    - [它解决什么问题](#11-它解决什么问题)
+    - [设计思路](#12-设计思路)
+    - [使用场景](#13-使用场景)
+    - [快速上手](#14-快速上手)
+    - [进阶用法](#15-进阶用法)
+    - [生命周期与释放](#16-生命周期与释放)
+    - [能力边界](#17-能力边界)
   - [日志封装 NLogger](#2-日志封装-nloggerjorylog)
   - [文件与目录 / INI / XML](#3-文件与目录--ini--xml)
   - [字节与大小端转换](#4-字节与大小端转换-endianconverter)
@@ -103,29 +112,295 @@ Jory.Toolkit/
 
 ### 1. IOC 依赖注入容器（`Jory.IOC`）
 
-特性驱动、零依赖的轻量容器：支持单例/瞬态生命周期、构造/属性/方法三种注入、Key 命名多实现、开放泛型、自定义工厂，兼容 `IServiceProvider`。构造期循环依赖会抛出含完整类型链的异常。
+> **定位**：工具集的装配底座。它不提供业务能力，但决定对象**如何创建、依赖如何传递、生命周期由谁管理**。
+
+`Jory.IOC` 是一个零第三方依赖、特性驱动的轻量容器，目标框架 .NET Framework 4.5（C# 7.3 可用）。核心能力包括 Singleton / Transient 两种生命周期、构造函数 / 属性 / 方法三级注入、命名 Key 多实现、开放泛型、自定义工厂、`IServiceProvider` 兼容、循环依赖检测与 `IDisposable` 统一释放。
+
+#### 1.1 它解决什么问题
+
+| 痛点 | 传统写法 | 使用容器后 |
+|------|----------|-----------|
+| 类与实现强耦合 | 在调用点直接 `new FileLog()`，换实现要改所有调用点 | 注册"接口 → 实现"，调用方只依赖接口 |
+| 依赖层层传递 | `new A(new B(new C(new D())))`，构造函数参数不断膨胀 | 容器递归解析构造函数参数，自动补齐整条依赖链 |
+| 生命周期散落 | 单例靠静态字段或全局变量，多线程下重复创建 | 生命周期集中声明，Singleton 由双重检查锁保证唯一 |
+| 同接口多实现 | 用 `switch` / 枚举在调用点选择实现 | 命名 Key 注册，按配置或运行时参数取用 |
+| 单元测试困难 | 依赖真实设备、文件、数据库 | 注册测试替身即可替换，无需改业务代码 |
+
+没有容器时，依赖关系在调用点被同时固化：
+
+```csharp
+var service = new AlarmService(new FileLog(), new TcpTransport("192.168.1.10", 5025));
+```
+
+这一行绑定了三件事：`AlarmService` 的构造方式、日志实现、传输实现。任何一项要换（文件日志换数据库、TCP 换串口、真实仪器换模拟器），都要回到每个 `new` 的位置修改。
+
+引入容器后，调用方只声明"我需要什么"，实现在组合根统一决定：
+
+```csharp
+container.RegisterSingleton<ILog, FileLog>();
+container.RegisterSingleton<ITransport>(r => new TcpTransport("192.168.1.10", 5025));
+container.RegisterTransient<AlarmService>();
+
+var service = container.Resolve<AlarmService>();   // 两个依赖由容器递归注入
+```
+
+它的价值可以归纳为四点：
+
+1. **解耦**：业务类只认接口，不认具体类型，也不关心依赖从哪里来。
+2. **集中**：所有对象装配与生命周期决策集中在启动时的一处，排障时不必全工程搜索 `new`。
+3. **可替换**：换实现只改注册行；同一套业务代码可跑真实设备、模拟器、回放数据。
+4. **可测试**：测试中注册 Fake 实现，即可脱离硬件与外部环境验证业务逻辑。
+
+#### 1.2 设计思路
+
+容器由四个职责明确的部分组成，而不是一个"什么都做"的反射工厂：
+
+| 组成 | 位置 | 职责 |
+|------|------|------|
+| 接口分层 | `IRegistered` → `IRegistrator` / `IResolver` → `IContainer` | 按"查询 / 注册 / 解析"拆分契约，调用方只依赖需要的最小接口 |
+| 注册描述符 | `DependencyDescriptor` | 承载一条注册的全部元信息：服务类型、实现类型或实例、生命周期、工厂、解析回调 |
+| 容器内核 | `Container` | 注册表、解析、实例创建、三级注入、循环检测、释放跟踪 |
+| 易用层 | `ContainerExtension` | 泛型 + 链式扩展方法，覆盖注册、解析、尝试解析、反注册、显式释放 |
+
+四个关键设计决策：
+
+**1）接口隔离，而不是暴露一个万能类。** `IRegistrator` 只负责写注册表，`IResolver` 只负责解析并继承 `IServiceProvider`，`IContainer` 才把两者合并。业务代码可以只接收 `IResolver`，从而在编译期就无法误调用注册方法；需要接入第三方框架时，`Container` 又能直接作为 `IServiceProvider` 使用。
+
+**2）描述符驱动，注册表保持简单。** 注册表是 `ConcurrentDictionary<string, DependencyDescriptor>`，键由"服务类型全名 + 命名 Key"组成，因此同一类型的不同 Key 互不覆盖。解析闭合泛型时，先回退到开放泛型定义（如 `IRepository<>`）查找，再用请求的类型参数还原实现类型；这也是 `IRepository<User>` 无需逐个注册的原因。
+
+**3）约定优先，特性补充。** 构造函数注入默认生效：优先选带 `[DependencyInject]` 的构造函数，否则选参数最多的公共构造函数。属性与方法注入必须显式标记 `[DependencyInject]`，避免容器"猜"哪些成员需要赋值；类上的 `[DependencyType]` 可进一步限定只做哪些注入，跳过无关反射。每个类型的注入元数据（构造函数、待注入属性/方法）只反射一次并缓存，后续解析直接复用。
+
+**4）把运行时风险前置。** 单例创建使用双重检查锁；解析入口维护线程独立的解析栈，检测到环时抛出含完整类型链的异常（`A -> B -> A`），而不是栈溢出；容器释放后继续注册或解析会抛 `ObjectDisposedException`；可释放实例按生命周期策略登记，避免"创建了却没人 Dispose"。
+
+一次解析的完整路径：
+
+```text
+Register(...)  ──►  描述符表：服务类型 + Key → DependencyDescriptor
+                          │
+Resolve<T>()  ──►  循环检测（当前线程解析栈）
+                          │
+                   命中描述符？── 否 ──► 基础类型/string 返回 null；其它抛"尚未注册"
+                          │ 是
+              Singleton？── 是 ──► 缓存命中则直接返回；否则加锁创建并缓存
+                          │ 否
+              反射缓存 → 选择构造函数 → 递归解析参数
+                          │
+              属性注入 → 方法注入 → OnResolved 回调 → 按策略登记释放
+```
+
+#### 1.3 使用场景
+
+| 场景 | 落地方式 |
+|------|----------|
+| **WPF / WinForms 组合根** | `App.OnStartup` 创建容器、注册服务与 ViewModel，窗口只负责把 `DataContext` 设为解析结果；窗体代码不再 `new` 业务对象 |
+| **上位机设备与协议替换** | 定义 `IInstrument` / `ITransport`，真实仪器、模拟器、回放源分别实现；切换只改注册，业务与界面零改动 |
+| **同接口多实现** | 日志按目的地分为 `console` / `file` / `database`，用命名 Key 注册，按配置选择 |
+| **单元测试** | 注册 `FakeLog`、`FakeTransport` 替代真实依赖，测试无需连接设备或网络 |
+| **共享资源与短生命周期对象** | 串口、连接池、配置缓存注册为 Singleton；一次任务、一个报文解析器注册为 Transient |
+| **泛型仓储 / 处理器** | 注册开放泛型 `IRepository<>`，按实体类型直接解析，避免为每个实体重复注册 |
+| **旧项目渐进接入** | 已有窗体或 ViewModel 不必先注册，用 `ResolveWithoutRoot` 创建根对象，其成员依赖仍由容器注入 |
+
+容器最典型的使用方式不是"到处 `Resolve`"，而是**只在组合根解析一次**。组合根也是全工程唯一需要认识具体类型的地方：
+
+```csharp
+// 真实仪器与模拟器共用同一套业务代码，切换只改注册
+container.RegisterSingleton<ILog, FileLog>();
+container.RegisterSingleton<IInstrument, DpoScope>();
+// container.RegisterSingleton<IInstrument, SimulatedScope>();
+container.RegisterTransient<MainViewModel>();
+```
+
+业务类通过构造函数接收依赖，而不是主动向容器索取。把容器当全局变量在业务代码里 `Resolve`，等于把编译期依赖换成了运行期字符串/类型查找，反而降低可读性与可测性——这是 Service Locator 反模式，应当避免。
+
+#### 1.4 快速上手
+
+**第 1 步：定义服务契约与实现。** 实现类的构造函数声明它需要什么，不需要任何特性：
 
 ```csharp
 using Jory.IOC;
 
-public class MyService : IService
+public interface ILog { void Write(string message); }
+
+public sealed class FileLog : ILog
 {
-    private readonly ILog _log;
-    public MyService(ILog log) { _log = log; }               // 构造函数注入
-    [DependencyInject] public ILog ExtraLog { get; set; }    // 属性注入
+    public void Write(string message) { /* 写文件 */ }
 }
 
-var container = new Container();
-container.RegisterSingleton<ILog, ConsoleLog>()
-         .RegisterTransient<IService, MyService>();
+public interface IInstrument
+{
+    string Id { get; }
+    void Connect();
+}
 
-var svc = container.Resolve<IService>();
-var svcA = container.Resolve<IService>("keyA");     // Key 命名多实现
-var maybe = container.TryResolve<IService>();       // 未注册返回 null
-container.Dispose();                                // 统一释放其创建的可释放实例
+public sealed class DpoScope : IInstrument
+{
+    private readonly ILog _log;
+
+    public DpoScope(ILog log) { _log = log; }   // 构造函数注入，无需标记
+
+    public string Id { get { return "DPO"; } }
+
+    public void Connect() { _log.Write("DPO connected"); }
+}
+
+public sealed class MainViewModel
+{
+    private readonly IInstrument _instrument;
+
+    public MainViewModel(IInstrument instrument) { _instrument = instrument; }
+}
 ```
 
-> 容器的完整实现解读见 [`Jory.Common/IOC/IOC代码解读.md`](Jory.Common/IOC/IOC代码解读.md)。
+**第 2 步：注册并解析。** 注册顺序不影响解析，容器会按构造函数参数类型递归查找：
+
+```csharp
+var container = new Container();
+
+container.RegisterSingleton<ILog, FileLog>();
+container.RegisterSingleton<IInstrument, DpoScope>();
+container.RegisterTransient<MainViewModel>();
+
+var vm = container.Resolve<MainViewModel>();   // FileLog 与 DpoScope 自动创建并注入
+```
+
+**第 3 步：在 WPF 启动与退出点接上生命周期。** 退出时释放容器，容器会回收其创建并跟踪的可释放实例：
+
+```csharp
+private Container _container;
+
+protected override void OnStartup(StartupEventArgs e)
+{
+    base.OnStartup(e);
+
+    _container = new Container();
+    _container.RegisterSingleton<ILog, FileLog>();
+    _container.RegisterSingleton<IInstrument, DpoScope>();
+    _container.RegisterTransient<MainViewModel>();
+
+    var window = new MainWindow { DataContext = _container.Resolve<MainViewModel>() };
+    window.Show();
+}
+
+protected override void OnExit(ExitEventArgs e)
+{
+    _container.Dispose();
+    base.OnExit(e);
+}
+```
+
+#### 1.5 进阶用法
+
+**命名 Key：同一接口的多个实现**
+
+```csharp
+container.RegisterSingleton<ILog, ConsoleLog>("console");
+container.RegisterSingleton<ILog, FileLog>("file");
+container.RegisterSingleton<ILog, DatabaseLog>("database");
+
+var fileLog = container.Resolve<ILog>("file");
+
+// 也可以在成员上指定 Key，让容器注入特定实现
+public sealed class AuditService
+{
+    [DependencyInject("database")] public ILog AuditLog { get; set; }
+}
+
+container.RegisterTransient<AuditService>();
+var audit = container.Resolve<AuditService>();   // AuditLog 已注入 database 实现
+```
+
+**开放泛型：一次注册，按需闭合**
+
+```csharp
+public interface IRepository<T> { }
+public sealed class Repository<T> : IRepository<T> { }
+
+container.RegisterTransient(typeof(IRepository<>), typeof(Repository<>));
+
+var deviceRepo = container.Resolve<IRepository<Device>>();   // 自动构造 Repository<Device>
+```
+
+**自定义工厂与外部实例**
+
+```csharp
+// 工厂：实例化逻辑复杂（读配置、建连接、选择实现）时使用
+container.RegisterSingleton<ILog>(r => new FileLog());
+
+// 外部已有实例：直接托管为单例，生命周期仍由调用方负责
+container.RegisterSingleton<ILog>(existingLog);
+```
+
+**属性注入、方法注入与注入范围限定**
+
+```csharp
+[DependencyType(DependencyType.Constructor | DependencyType.Property)]
+public sealed class AlarmService
+{
+    public AlarmService(ILog log) { }                        // 构造注入
+
+    [DependencyInject] public ITransport Transport { get; set; }   // 属性注入
+
+    [DependencyInject]
+    public void Init(ILog log) { }                           // 方法注入（本例被 DependencyType 排除）
+}
+
+container.RegisterTransient<AlarmService>();
+var alarm = container.Resolve<AlarmService>();   // Transport 已注入，Init 不会执行
+```
+
+`[DependencyType]` 是位标志：`Constructor = 1`、`Property = 2`、`Method = 4`。省略该特性时三种注入都会执行；显式限定时只执行指定位，可减少不必要的反射扫描。
+
+**未注册的根类型与可选依赖**
+
+```csharp
+// 根类型自身未注册，但其构造函数/属性/方法的依赖已在容器中
+var vm = container.ResolveWithoutRoot<LegacyFormViewModel>();
+
+// 未注册返回 null，不抛异常；适合可选扩展点
+var audit = container.TryResolve<IAuditService>();
+```
+
+**作为 `IServiceProvider` 接入第三方框架**
+
+```csharp
+IServiceProvider provider = container;                       // Container 实现 IServiceProvider
+var log = (ILog)provider.GetService(typeof(ILog));           // 未注册返回 null
+```
+
+#### 1.6 生命周期与释放
+
+| 注册方式 | 实例来源 | 每次解析的结果 | 容器是否负责释放 |
+|----------|----------|----------------|------------------|
+| `RegisterSingleton<TFrom, TTo>()` | 容器反射创建，首次缓存 | 同一实例 | 是 |
+| `RegisterSingleton(instance)` | 外部已有实例 | 同一实例 | 否，由调用方管理 |
+| `RegisterSingleton<T>(Func<IResolver, object>)` | 工厂，仅调用一次并缓存 | 同一实例 | 否，工厂产物当前不登记释放 |
+| `RegisterTransient<TFrom, TTo>()` | 每次新建 | 新实例 | 默认否；`new Container(true)` 时登记 |
+
+使用规则：
+
+- 默认 `new Container()` 只跟踪由容器通过类型创建的单例；瞬态实例、工厂产物与外部传入实例均不在跟踪范围，用完由调用方释放或交给 GC。
+- `container.Release(instance)` 只对**已被容器跟踪**的实例生效；默认配置下的瞬态不在跟踪范围，调用它是空操作。
+- `container.Dispose()` 释放所有仍被跟踪的 `IDisposable` 实例，并将容器置为已释放状态；之后再注册或解析会抛 `ObjectDisposedException`。
+- 通过 `RegisterSingleton(instance)` 传入的实例不会被容器释放，避免容器误释放调用方仍要使用的对象。
+
+#### 1.7 能力边界
+
+| 限制 | 说明与替代方案 |
+|------|----------------|
+| 不支持 Scoped 生命周期 | 仅 Singleton / Transient；需要"每请求/每会话"隔离时，用工厂为每次任务创建独立对象图 |
+| 不支持 `Resolve<IEnumerable<T>>()` | 注册表为单值映射，同类型同 Key 会覆盖；多实现请用命名 Key 显式选择 |
+| 不提供程序集批量扫描 | 需显式注册；这样启动路径可读、可审计，避免"魔法注册" |
+| 基础类型不做注入 | `int` / `double` / `bool` / `string` 参数取默认值或 `null`；配置值建议封装为 Options 类后注册 |
+| 解析期循环依赖直接报错 | 抛出含完整类型链的异常；应通过属性注入、工厂或重新划分职责打破环，而不是延迟到运行期栈溢出 |
+| 属性/方法注入顺序不保证 | 构造函数之后执行；同类成员按反射返回顺序，不应依赖特定先后 |
+
+三条设计建议：
+
+1. **优先构造函数注入**：依赖关系显式、对象创建后即处于可用状态；属性/方法注入留给框架回调或可选依赖。
+2. **Singleton 不要持有 Transient**：否则瞬态被单例长期捕获，生命周期失效（captive dependency）。需要时注入 `Func<T>` 或 `IResolver`，在用时再取。
+3. **组合根保持唯一**：容器只在启动处组装对象图；业务代码通过构造函数接收依赖，不把容器当服务定位器使用。
+
+> 完整 API 说明见 [`Jory.Common/IOC/README.md`](Jory.Common/IOC/README.md)，实现层面的深度解读见 [`Jory.Common/IOC/IOC代码解读.md`](Jory.Common/IOC/IOC代码解读.md)。
 
 ### 2. 日志封装 NLogger（`Jory.Log`）
 
