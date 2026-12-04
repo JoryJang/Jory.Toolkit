@@ -33,38 +33,43 @@ namespace Jory.Common
         {
             BigEndian = new EndianConverter(EndianType.Big);
             LittleEndian = new EndianConverter(EndianType.Little);
-            Default = LittleEndian;
             DefaultEndianType = EndianType.Little;
         }
+
+        // 默认端的唯一真实来源。引用赋值本身是原子的，volatile 保证其他线程能及时看到新值。
+        // DefaultEndianType 不再单独保存一份，而是从 Default 派生，二者永远是同一快照。
+        private static volatile EndianConverter m_default;
 
         /// <summary>
         /// 以默认小端，可通过<see cref="EndianConverter.DefaultEndianType"/>重新指定默认端。
         /// </summary>
-        public static EndianConverter Default { get; private set; }
-
-        private static EndianType m_defaultEndianType;
+        public static EndianConverter Default => m_default;
 
         /// <summary>
         /// 默认大小端切换。
+        /// <para>
+        /// 该属性与<see cref="Default"/>是同一份数据的两个视图：读取时总是取同一快照，
+        /// 不会出现“类型已是 Big、实例仍是 Little”的中间状态。
+        /// </para>
         /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">value 不是<see cref="EndianType.Little"/>或<see cref="EndianType.Big"/>。</exception>
         public static EndianType DefaultEndianType
         {
-            get => m_defaultEndianType;
+            get => Default.EndianType;
             set
             {
-                m_defaultEndianType = value;
                 switch (value)
                 {
                     case EndianType.Little:
-                        Default = LittleEndian;
+                        m_default = LittleEndian;
                         break;
 
                     case EndianType.Big:
-                        Default = BigEndian;
+                        m_default = BigEndian;
                         break;
 
                     default:
-                        break;
+                        throw new ArgumentOutOfRangeException(nameof(value), value, "不支持的端序类型。");
                 }
             }
         }
@@ -85,7 +90,8 @@ namespace Jory.Common
         public EndianType EndianType { get; private set; }
 
         /// <summary>
-        /// 判断当前系统是否为设置的大小端
+        /// 判断当前系统是否为设置的大小端。
+        /// <para>仅供调用方参考（例如决定能否使用机器端序的快路径）；本类所有转换方法均按指定端序处理，不依赖此值。</para>
         /// </summary>
         /// <returns></returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -112,6 +118,43 @@ namespace Jory.Common
             {
                 throw new ArgumentOutOfRangeException(nameof(offset),
                     string.Format("写入位置超出缓冲区范围（需要 {0} 字节，缓冲区长度 {1}）。", size, buffer.Length));
+            }
+        }
+
+        /// <summary>
+        /// 按当前端序读取 4 字节，不做边界校验（调用方须已校验）。
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private int ReadInt32Unchecked(byte[] buffer, int offset)
+        {
+            if (EndianType == EndianType.Little)
+            {
+                return buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16) | (buffer[offset + 3] << 24);
+            }
+            else
+            {
+                return (buffer[offset] << 24) | (buffer[offset + 1] << 16) | (buffer[offset + 2] << 8) | buffer[offset + 3];
+            }
+        }
+
+        /// <summary>
+        /// 校验读取缓冲区与位置，非法时抛出带说明的异常。
+        /// </summary>
+        /// <param name="buffer">源缓冲区。</param>
+        /// <param name="offset">读取起始位置。</param>
+        /// <param name="size">本次读取的字节数。</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ValidateReadBuffer(byte[] buffer, int offset, int size)
+        {
+            if (buffer == null)
+            {
+                throw new ArgumentNullException(nameof(buffer));
+            }
+
+            if (offset < 0 || offset > buffer.Length - size)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset),
+                    string.Format("读取位置超出缓冲区范围（需要 {0} 字节，缓冲区长度 {1}）。", size, buffer.Length));
             }
         }
 
@@ -160,6 +203,7 @@ namespace Jory.Common
         /// <returns></returns>
         public ushort ToUInt16(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 2);
             if (this.EndianType == EndianType.Little)
             {
                 return (ushort)(buffer[offset] | (buffer[offset + 1] << 8));
@@ -229,6 +273,7 @@ namespace Jory.Common
         /// <returns></returns>
         public ulong ToUInt64(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 8);
             if (this.EndianType == EndianType.Little)
             {
                 return ((ulong)buffer[offset]) |
@@ -284,14 +329,15 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 转换为指定端模式的bool数据。
+        /// 转换为指定端模式的bool数据。非 0 字节视为 true。
         /// </summary>
         /// <param name="buffer"></param>
         /// <param name="offset"></param>
         /// <returns></returns>
         public bool ToBoolean(byte[] buffer, int offset)
         {
-            return BitConverter.ToBoolean(buffer, offset);
+            ValidateReadBuffer(buffer, offset, 1);
+            return buffer[offset] != 0;
         }
 
         #endregion bool
@@ -341,6 +387,7 @@ namespace Jory.Common
         /// <returns></returns>
         public char ToChar(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 2);
             if (this.EndianType == EndianType.Little)
             {
                 return (char)(buffer[offset] | (buffer[offset + 1] << 8));
@@ -398,6 +445,7 @@ namespace Jory.Common
         /// <returns></returns>
         public short ToInt16(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 2);
             if (this.EndianType == EndianType.Little)
             {
                 return (short)(buffer[offset] | (buffer[offset + 1] << 8));
@@ -459,14 +507,8 @@ namespace Jory.Common
         /// <returns></returns>
         public int ToInt32(byte[] buffer, int offset)
         {
-            if (this.EndianType == EndianType.Little)
-            {
-                return buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16) | (buffer[offset + 3] << 24);
-            }
-            else
-            {
-                return (buffer[offset] << 24) | (buffer[offset + 1] << 16) | (buffer[offset + 2] << 8) | buffer[offset + 3];
-            }
+            ValidateReadBuffer(buffer, offset, 4);
+            return ReadInt32Unchecked(buffer, offset);
         }
 
         #endregion int
@@ -528,6 +570,7 @@ namespace Jory.Common
         /// <returns></returns>
         public long ToInt64(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 8);
             if (this.EndianType == EndianType.Little)
             {
                 return ((long)buffer[offset]) |
@@ -603,6 +646,7 @@ namespace Jory.Common
         /// <returns></returns>
         public uint ToUInt32(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 4);
             if (this.EndianType == EndianType.Little)
             {
                 return (uint)(buffer[offset] | (buffer[offset + 1] << 8) | (buffer[offset + 2] << 16) | (buffer[offset + 3] << 24));
@@ -646,6 +690,7 @@ namespace Jory.Common
 
         /// <summary>
         /// 转换为指定端模式的float数据。
+        /// <para>边界由<see cref="ToInt32"/>校验，需 offset 至 offset + 4 在缓冲区内。</para>
         /// </summary>
         /// <param name="buffer"></param>
         /// <param name="offset"></param>
@@ -692,6 +737,7 @@ namespace Jory.Common
 
         /// <summary>
         /// 转换为指定端模式的double数据。
+        /// <para>边界由<see cref="ToInt64"/>校验，需 offset 至 offset + 8 在缓冲区内。</para>
         /// </summary>
         /// <param name="buffer"></param>
         /// <param name="offset"></param>
@@ -759,59 +805,27 @@ namespace Jory.Common
         /// <returns></returns>
         public decimal ToDecimal(byte[] buffer, int offset)
         {
+            ValidateReadBuffer(buffer, offset, 16);
             int[] bits = new int[4];
             if (EndianType == EndianType.Little)
             {
-                bits[0] = ToInt32(buffer, offset);
-                bits[1] = ToInt32(buffer, offset + 4);
-                bits[2] = ToInt32(buffer, offset + 8);
-                bits[3] = ToInt32(buffer, offset + 12);
+                bits[0] = ReadInt32Unchecked(buffer, offset);
+                bits[1] = ReadInt32Unchecked(buffer, offset + 4);
+                bits[2] = ReadInt32Unchecked(buffer, offset + 8);
+                bits[3] = ReadInt32Unchecked(buffer, offset + 12);
             }
             else
             {
                 // 大端：16 字节为 [int3 BE][int2 BE][int1 BE][int0 BE]
-                bits[3] = ToInt32(buffer, offset);
-                bits[2] = ToInt32(buffer, offset + 4);
-                bits[1] = ToInt32(buffer, offset + 8);
-                bits[0] = ToInt32(buffer, offset + 12);
+                bits[3] = ReadInt32Unchecked(buffer, offset);
+                bits[2] = ReadInt32Unchecked(buffer, offset + 4);
+                bits[1] = ReadInt32Unchecked(buffer, offset + 8);
+                bits[0] = ReadInt32Unchecked(buffer, offset + 12);
             }
             return new decimal(bits);
         }
 
         #endregion decimal
-    }
-
-    /// <summary>
-    /// <see cref="decimal"/>与字节数组转换
-    /// </summary>
-    public static class DecimalConverter
-    {
-        /// <summary>
-        /// 将<see cref="decimal"/>对象转换为固定字节长度（16）数组。
-        /// </summary>
-        /// <param name="value"></param>
-        /// <returns></returns>
-        public static byte[] ToBytes(decimal value)
-        {
-            var bits = decimal.GetBits(value);
-            var bytes = new byte[16];
-            // 使用 BlockCopy 替代循环，大幅提升性能
-            Buffer.BlockCopy(bits, 0, bytes, 0, 16);
-            return bytes;
-        }
-
-        /// <summary>
-        /// 将固定字节长度（16）数组转换为<see cref="decimal"/>对象。
-        /// </summary>
-        /// <param name="array"></param>
-        /// <returns></returns>
-        public static decimal FromBytes(byte[] array)
-        {
-            int[] bits = new int[4];
-            // 使用 BlockCopy 替代循环，大幅提升性能
-            Buffer.BlockCopy(array, 0, bits, 0, 16);
-            return new decimal(bits);
-        }
     }
 
     /// <summary>

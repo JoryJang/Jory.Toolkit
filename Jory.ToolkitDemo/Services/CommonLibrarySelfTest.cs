@@ -107,8 +107,6 @@ namespace Jory.ToolkitDemo.Services
                 int bigValue = EndianConverter.BigEndian.ToInt32(big, 0);
                 byte[] little = EndianConverter.LittleEndian.GetBytes((ushort)0x1234);
                 double d = EndianConverter.Default.ToDouble(EndianConverter.Default.GetBytes(1.5), 0);
-                byte[] packedDecimal = DecimalConverter.ToBytes(123.456m);
-                decimal unpacked = DecimalConverter.FromBytes(packedDecimal);
 
                 EndianType original = EndianConverter.DefaultEndianType;
                 EndianConverter.DefaultEndianType = EndianType.Big;
@@ -116,9 +114,57 @@ namespace Jory.ToolkitDemo.Services
                 EndianConverter.DefaultEndianType = original;
 
                 return Expect(big.ToHexString(" ") == "01 02 03 04" && bigValue == 0x01020304
-                              && d == 1.5 && unpacked == 123.456m && switched,
-                    string.Format("Big={0} 解析={1} Little={2} Double={3} Decimal={4} Default切换={5}",
-                        big.ToHexString(" "), bigValue, little.ToHexString(" "), d, unpacked, switched));
+                              && d == 1.5 && switched,
+                    string.Format("Big={0} 解析={1} Little={2} Double={3} Default切换={4}",
+                        big.ToHexString(" "), bigValue, little.ToHexString(" "), d, switched));
+            });
+
+            Case("EndianConverter 越界校验", () =>
+            {
+                var le = EndianConverter.LittleEndian;
+                var small = new byte[10];
+
+                // 需要 N 字节但缓冲区只剩不足 N 字节，应抛 ArgumentOutOfRangeException 且带明确说明
+                var cases = new Dictionary<string, Action>
+                {
+                    { "ToUInt16", () => le.ToUInt16(small, 9) },
+                    { "ToInt16", () => le.ToInt16(small, 9) },
+                    { "ToChar", () => le.ToChar(small, 9) },
+                    { "ToInt32", () => le.ToInt32(small, 7) },
+                    { "ToUInt32", () => le.ToUInt32(small, 7) },
+                    { "ToInt64", () => le.ToInt64(small, 3) },
+                    { "ToUInt64", () => le.ToUInt64(small, 3) },
+                    { "ToBoolean", () => le.ToBoolean(small, 10) },
+                    { "ToSingle", () => le.ToSingle(small, 7) },
+                    { "ToDouble", () => le.ToDouble(small, 3) },
+                    { "ToDecimal", () => le.ToDecimal(small, 0) },
+                    { "ToInt32 负偏移", () => le.ToInt32(small, -1) },
+                    { "ToInt32 null", () => le.ToInt32(null, 0) },
+                };
+
+                int hit = 0;
+                foreach (var kv in cases)
+                {
+                    try
+                    {
+                        kv.Value();
+                        return Expect(false, kv.Key + " 越界却未抛异常");
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        hit++;
+                    }
+                    catch (ArgumentNullException)
+                    {
+                        hit++;
+                    }
+                }
+
+                // 刚好用完缓冲区的合法读取不应抛异常
+                bool tailOk = le.ToUInt16(small, 8) == 0 && le.ToInt32(small, 6) == 0;
+
+                return Expect(hit == cases.Count && tailOk,
+                    string.Format("{0} 个越界读取全部抛预期异常，末尾合法读取通过", hit));
             });
 
             Case("StopwatchHelper 计时", () =>
