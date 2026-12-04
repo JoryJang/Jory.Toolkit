@@ -1,20 +1,29 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using Jory.Communication.Buffers;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Sockets
 {
     /// <summary>
     /// 已建立的 TCP 会话：负责异步收发、粘包解析与关闭通知。
     /// 接收与发送各自串行：接收循环同一时刻只有一个在途 ReceiveAsync，发送队列同一时刻只有一个在途 SendAsync。
+    /// 发送队列设有高低水位，积压超过 <see cref="MaxPendingSendBytes"/> 时 <see cref="Send(byte[], int, int)"/>
+    /// 返回 false 并触发 <see cref="BackpressureChanged"/>，降到低水位后恢复可写。
     /// </summary>
     public class TcpSession : IDisposable, ISocketOperationOwner
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(TcpSession));
+
         /// <summary>单次接收申请缓冲区的默认字节数</summary>
         public const int DefaultReceiveBufferSize = 8192;
+
+        /// <summary>发送队列积压的默认上限字节数</summary>
+        public const int DefaultMaxPendingSendBytes = 4 * 1024 * 1024;
 
         /// <summary>会话独占的已连接套接字，关闭与释放由本类负责</summary>
         private readonly Socket _socket;
@@ -34,17 +43,32 @@ namespace Jory.Communication.Sockets
         /// <summary>保护发送队列与当前发送块状态的同步对象</summary>
         private readonly object _sendSync = new object();
 
-        /// <summary>待发送负载队列，入队时已拷贝，出队顺序即发送顺序</summary>
-        private readonly Queue<byte[]> _sendQueue = new Queue<byte[]>();
+        /// <summary>待发送负载队列，入队时已拷贝进池租缓冲，出队顺序即发送顺序</summary>
+        private readonly Queue<SendChunk> _sendQueue = new Queue<SendChunk>();
 
         /// <summary>发送专用参数对象，全程复用，避免每包新建</summary>
         private readonly SocketAsyncEventArgs _sendArgs;
 
-        /// <summary>正在发送的负载，null 表示需要从队列取下一块</summary>
+        /// <summary>正在发送的池租缓冲，null 表示需要从队列取下一块</summary>
         private byte[] _sendingBuffer;
+
+        /// <summary>_sendingBuffer 中有效负载字节数，池租缓冲可能长于负载</summary>
+        private int _sendingLength;
 
         /// <summary>_sendingBuffer 中已确认发出的字节数，用于续发部分发送的剩余部分</summary>
         private int _sendingOffset;
+
+        /// <summary>关闭时仍由内核占用的发送缓冲，待完成回调回收进池，避免提前复用</summary>
+        private byte[] _abandonedSendingBuffer;
+
+        /// <summary>积压字节数，含正在发送的一块；仅在 _sendSync 下读写</summary>
+        private long _pendingSendBytes;
+
+        /// <summary>当前是否可接受新数据，受高低水位控制；仅在 _sendSync 下读写</summary>
+        private bool _writable = true;
+
+        /// <summary>积压上限字节数，仅在 _sendSync 下读写</summary>
+        private int _maxPendingSendBytes = DefaultMaxPendingSendBytes;
 
         /// <summary>发送循环运行标记，true 表示已有线程在驱动 SendLoop</summary>
         private bool _sending;
@@ -124,6 +148,38 @@ namespace Jory.Communication.Sockets
             get { lock (_sendSync) { return _sendQueue.Count; } }
         }
 
+        /// <summary>积压字节数，含队列与正在发送的一块</summary>
+        public long PendingSendBytes
+        {
+            get { lock (_sendSync) { return _pendingSendBytes; } }
+        }
+
+        /// <summary>
+        /// 发送队列积压上限字节数，超过后 Send 返回 false 并进入背压状态。
+        /// 该值须不小于单条消息长度，否则超长消息会被永久拒绝。
+        /// </summary>
+        /// <exception cref="ArgumentOutOfRangeException">值小于等于 0</exception>
+        public int MaxPendingSendBytes
+        {
+            get { lock (_sendSync) { return _maxPendingSendBytes; } }
+            set
+            {
+                if (value <= 0) throw new ArgumentOutOfRangeException(nameof(value));
+
+                lock (_sendSync) { _maxPendingSendBytes = value; }
+            }
+        }
+
+        /// <summary>当前是否可接受新数据；会话已关闭或处于背压期间为 false</summary>
+        public bool IsWritable
+        {
+            get
+            {
+                if (IsClosed) return false;
+                lock (_sendSync) { return _writable; }
+            }
+        }
+
         /// <summary>调用方附加的业务数据，会话关闭时不释放其异常处理责任</summary>
         public object Tag { get; set; }
 
@@ -139,6 +195,9 @@ namespace Jory.Communication.Sockets
         /// <summary>收发或用户回调异常时触发，会话可能仍然可用</summary>
         public event Action<TcpSession, Exception> Error;
 
+        /// <summary>可写状态变化时触发，参数为当前是否可写（true 表示积压已回落到低水位）</summary>
+        public event Action<TcpSession, bool> BackpressureChanged;
+
         /// <summary>
         /// 启动接收循环。重复调用无副作用；会话已关闭时直接返回。
         /// </summary>
@@ -151,7 +210,7 @@ namespace Jory.Communication.Sockets
 
         /// <summary>发送整段字节</summary>
         /// <param name="data">待发送数据，不可为 null</param>
-        /// <returns>已入队为 true；会话已关闭或数据为空时为 false</returns>
+        /// <returns>已入队为 true；会话已关闭、数据为空或积压超限时为 false</returns>
         /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
         public bool Send(byte[] data)
         {
@@ -160,15 +219,18 @@ namespace Jory.Communication.Sockets
         }
 
         /// <summary>
-        /// 入队发送并在当前线程驱动发送循环。数据被拷贝，调用方可立即复用缓冲区。
+        /// 入队发送并在当前线程驱动发送循环。数据被拷贝进池租缓冲，调用方可立即复用源缓冲区。
         /// </summary>
         /// <param name="data">源缓冲区</param>
         /// <param name="offset">起始偏移</param>
         /// <param name="count">发送字节数</param>
-        /// <returns>已入队为 true；count 为 0 或会话已关闭时为 false</returns>
+        /// <returns>已入队为 true；count 为 0、会话已关闭或积压超过上限时为 false</returns>
         /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
         /// <exception cref="ArgumentOutOfRangeException"><paramref name="offset"/> 或 <paramref name="count"/> 越界</exception>
-        /// <remarks>入队成功不代表已送达，投递失败通过 <see cref="Closed"/> 上报。</remarks>
+        /// <remarks>
+        /// 入队成功不代表已送达，投递失败通过 <see cref="Closed"/> 上报。
+        /// 返回 false 且会话未关闭表示触发背压，应稍后重试。
+        /// </remarks>
         public bool Send(byte[] data, int offset, int count)
         {
             if (data == null) throw new ArgumentNullException(nameof(data));
@@ -177,18 +239,50 @@ namespace Jory.Communication.Sockets
             if (count == 0) return false;
             if (IsClosed) return false;
 
-            byte[] payload = new byte[count];
+            byte[] payload = ByteArrayPool.Shared.Rent(count);
             Buffer.BlockCopy(data, offset, payload, 0, count);
+
+            bool accepted;
+            bool driveLoop = false;
+            bool notify = false;
 
             lock (_sendSync)
             {
-                if (IsClosed) return false;
-                _sendQueue.Enqueue(payload);
-                if (_sending) return true;
-                _sending = true;
+                if (IsClosed)
+                {
+                    ByteArrayPool.Shared.Return(payload);
+                    return false;
+                }
+
+                if (_pendingSendBytes + count > _maxPendingSendBytes)
+                {
+                    ByteArrayPool.Shared.Return(payload);
+                    accepted = false;
+
+                    if (_writable)
+                    {
+                        _writable = false;
+                        notify = true;
+                    }
+                }
+                else
+                {
+                    _pendingSendBytes += count;
+                    _sendQueue.Enqueue(new SendChunk(payload, count));
+                    accepted = true;
+
+                    if (!_sending)
+                    {
+                        _sending = true;
+                        driveLoop = true;
+                    }
+                }
             }
 
-            SendLoop();
+            if (notify) RaiseBackpressure(false);
+            if (!accepted) return false;
+
+            if (driveLoop) SendLoop();
             return true;
         }
 
@@ -223,7 +317,7 @@ namespace Jory.Communication.Sockets
                 }
                 catch (Exception ex)
                 {
-                    Trace.TraceWarning("释放发送参数异常：{0}", ex.Message);
+                    _log.Warn(ex, "释放发送参数异常");
                 }
             }
 
@@ -234,6 +328,7 @@ namespace Jory.Communication.Sockets
             PacketsReceived = null;
             Closed = null;
             Error = null;
+            BackpressureChanged = null;
         }
 
         /// <summary>数据块回调入口，子类可拦截</summary>
@@ -367,6 +462,7 @@ namespace Jory.Communication.Sockets
             {
                 byte[] payload;
                 int offset;
+                int count;
 
                 lock (_sendSync)
                 {
@@ -384,15 +480,17 @@ namespace Jory.Communication.Sockets
                             return;
                         }
 
-                        _sendingBuffer = _sendQueue.Dequeue();
+                        SendChunk chunk = _sendQueue.Dequeue();
+                        _sendingBuffer = chunk.Buffer;
+                        _sendingLength = chunk.Length;
                         _sendingOffset = 0;
                     }
 
                     payload = _sendingBuffer;
                     offset = _sendingOffset;
+                    count = _sendingLength - offset;
                 }
 
-                int count = payload.Length - offset;
                 _sendArgs.SetBuffer(payload, offset, count);
 
                 bool pending;
@@ -423,12 +521,25 @@ namespace Jory.Communication.Sockets
             Volatile.Write(ref _sendInFlight, 0);
 
             // 关闭后参数对象可能已释放，完成回调只做状态回收
-            if (IsClosed) return;
+            if (IsClosed)
+            {
+                byte[] abandoned = null;
+                lock (_sendSync)
+                {
+                    abandoned = _abandonedSendingBuffer;
+                    _abandonedSendingBuffer = null;
+                }
+
+                // 内核已结束使用缓冲，此时回收进池才安全
+                if (abandoned != null) ByteArrayPool.Shared.Return(abandoned);
+                return;
+            }
+
             if (!ProcessSend()) return;
             SendLoop();
         }
 
-        /// <summary>处理一次发送结果：推进已发送偏移，整块发完则释放当前块以便取下一块</summary>
+        /// <summary>处理一次发送结果：推进已发送偏移，整块发完则回收缓冲并检查低水位</summary>
         /// <returns>可继续发送时为 true；出错已关闭返回 false</returns>
         private bool ProcessSend()
         {
@@ -447,15 +558,32 @@ namespace Jory.Communication.Sockets
 
             LastActiveTime = DateTime.UtcNow;
 
+            byte[] completed = null;
+            bool notify = false;
+
             lock (_sendSync)
             {
                 _sendingOffset += sent;
-                if (_sendingBuffer != null && _sendingOffset >= _sendingBuffer.Length)
+                if (_sendingBuffer != null && _sendingOffset >= _sendingLength)
                 {
+                    completed = _sendingBuffer;
+                    _pendingSendBytes -= _sendingLength;
+                    if (_pendingSendBytes < 0) _pendingSendBytes = 0;
+
                     _sendingBuffer = null;
+                    _sendingLength = 0;
                     _sendingOffset = 0;
+
+                    if (!_writable && _pendingSendBytes <= _maxPendingSendBytes / 2)
+                    {
+                        _writable = true;
+                        notify = true;
+                    }
                 }
             }
+
+            if (completed != null) ByteArrayPool.Shared.Return(completed);
+            if (notify) RaiseBackpressure(true);
 
             return true;
         }
@@ -485,7 +613,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("关闭 Socket 异常：{0}", ex.Message);
+                _log.Warn(ex, "关闭 Socket 异常");
             }
 
             lock (_sendSync)
@@ -496,13 +624,31 @@ namespace Jory.Communication.Sockets
             RaiseClosed(reason);
         }
 
-        /// <summary>清空待发送队列并复位当前发送块状态，调用方需持有 _sendSync</summary>
+        /// <summary>
+        /// 清空待发送队列并复位发送状态，调用方需持有 _sendSync。
+        /// 队列中的池租缓冲立即回收；正在发送的一块若仍在途，交由完成回调回收。
+        /// </summary>
         private void ResetSendState()
         {
-            _sendQueue.Clear();
+            byte[] current = _sendingBuffer;
             _sendingBuffer = null;
+            _sendingLength = 0;
             _sendingOffset = 0;
+
+            if (current != null)
+            {
+                if (Volatile.Read(ref _sendInFlight) != 0) _abandonedSendingBuffer = current;
+                else ByteArrayPool.Shared.Return(current);
+            }
+
+            while (_sendQueue.Count > 0)
+            {
+                ByteArrayPool.Shared.Return(_sendQueue.Dequeue().Buffer);
+            }
+
             _sending = false;
+            _pendingSendBytes = 0;
+            _writable = true;
         }
 
         /// <summary>触发数据块事件，订阅者异常转投 Error 事件</summary>
@@ -546,7 +692,24 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("会话关闭回调异常：{0}", ex);
+                _log.Error(ex, "会话关闭回调异常");
+            }
+        }
+
+        /// <summary>触发可写状态变化事件，订阅者异常转投 Error 事件</summary>
+        /// <param name="writable">当前是否可写</param>
+        private void RaiseBackpressure(bool writable)
+        {
+            var handler = BackpressureChanged;
+            if (handler == null) return;
+
+            try
+            {
+                handler(this, writable);
+            }
+            catch (Exception ex)
+            {
+                RaiseError(ex);
             }
         }
 
@@ -557,7 +720,7 @@ namespace Jory.Communication.Sockets
             var handler = Error;
             if (handler == null)
             {
-                Trace.TraceWarning("会话异常未被处理：{0}", ex);
+                _log.Warn(ex, "会话异常未被处理");
                 return;
             }
 
@@ -567,7 +730,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception inner)
             {
-                Trace.TraceError("会话错误回调异常：{0}", inner);
+                _log.Error(inner, "会话错误回调异常");
             }
         }
 
@@ -581,7 +744,26 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("设置 NoDelay 失败：{0}", ex.Message);
+                _log.Warn(ex, "设置 NoDelay 失败");
+            }
+        }
+
+        /// <summary>发送队列元素：池租缓冲与其中的有效负载长度</summary>
+        private struct SendChunk
+        {
+            /// <summary>池租缓冲</summary>
+            internal readonly byte[] Buffer;
+
+            /// <summary>缓冲中有效负载字节数</summary>
+            internal readonly int Length;
+
+            /// <summary>创建发送块</summary>
+            /// <param name="buffer">池租缓冲</param>
+            /// <param name="length">有效负载字节数</param>
+            internal SendChunk(byte[] buffer, int length)
+            {
+                Buffer = buffer;
+                Length = length;
             }
         }
 

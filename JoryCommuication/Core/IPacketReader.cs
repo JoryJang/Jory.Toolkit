@@ -8,7 +8,9 @@ namespace Jory.Communication
     /// 实现不要求线程安全，同一实例只由一个接收循环使用。
     /// </summary>
     /// <remarks>
-    /// 定长、长度前缀、二进制块等分帧规则同样通过该接口实现，库内仅提供单字节分隔符分帧。
+    /// 库内提供三种实现：<see cref="DelimiterPacketReader"/>（单/多字节分隔符）、
+    /// <see cref="LengthPrefixPacketReader"/>（1/2/4 字节长度前缀）与
+    /// <see cref="FixedLengthPacketReader"/>（定长帧）。
     /// </remarks>
     public interface IPacketReader : IDisposable
     {

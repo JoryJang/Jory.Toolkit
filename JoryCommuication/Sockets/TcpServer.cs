@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Sockets
 {
@@ -14,6 +14,9 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class TcpServer : IDisposable, ISocketOperationOwner
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(TcpServer));
+
         /// <summary>接受连接意外中断后重新启动接收循环的延迟，毫秒</summary>
         private const int RestartDelay = 200;
 
@@ -141,7 +144,7 @@ namespace Jory.Communication.Sockets
                 Volatile.Write(ref _active, 1);
             }
 
-            Trace.TraceInformation("TCP 服务端已开始监听：{0}", LocalEndPoint);
+            _log.Info("TCP 服务端已开始监听：{0}", LocalEndPoint);
             AcceptLoop();
         }
 
@@ -166,7 +169,7 @@ namespace Jory.Communication.Sockets
                 session.Close();
             }
 
-            Trace.TraceInformation("TCP 服务端已停止监听：{0}", LocalEndPoint);
+            _log.Info("TCP 服务端已停止监听：{0}", LocalEndPoint);
         }
 
         /// <summary>停止监听、释放全部会话分包器与共享缓冲区池，重复调用无副作用</summary>
@@ -398,7 +401,7 @@ namespace Jory.Communication.Sockets
         /// <param name="error">套接字错误码</param>
         private void RaiseAcceptFailed(SocketError error)
         {
-            Trace.TraceWarning("接受连接失败：{0}", error);
+            _log.Warn("接受连接失败：{0}", error);
 
             var handler = AcceptFailed;
             if (handler == null) return;
@@ -409,7 +412,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("接受连接失败回调异常：{0}", ex);
+                _log.Error(ex, "接受连接失败回调异常");
             }
         }
 
@@ -417,7 +420,7 @@ namespace Jory.Communication.Sockets
         /// <param name="exception">待上报异常</param>
         private void RaiseError(Exception exception)
         {
-            Trace.TraceError("TCP 服务端异常：{0}", exception);
+            _log.Error(exception, "TCP 服务端异常");
 
             var handler = Error;
             if (handler == null) return;
@@ -428,7 +431,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("错误回调异常：{0}", ex);
+                _log.Error(ex, "错误回调异常");
             }
         }
 
@@ -457,7 +460,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("关闭监听 Socket 异常：{0}", ex.Message);
+                _log.Warn(ex, "关闭监听 Socket 异常");
             }
         }
     }

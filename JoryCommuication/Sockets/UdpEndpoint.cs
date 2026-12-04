@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using Jory.Communication.Buffers;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Sockets
 {
@@ -16,6 +16,9 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class UdpEndpoint : IDisposable
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(UdpEndpoint));
+
         /// <summary>单次接收缓冲区默认字节数</summary>
         public const int DefaultReceiveBufferSize = 8192;
 
@@ -256,7 +259,7 @@ namespace Jory.Communication.Sockets
                 Volatile.Write(ref _closed, 0);
             }
 
-            Trace.TraceInformation("UDP 端点已打开：{0}", LocalEndPoint);
+            _log.Info("UDP 端点已打开：{0}", LocalEndPoint);
             StartReceive();
         }
 
@@ -296,7 +299,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("解除 UDP 固定远端异常：{0}", ex.Message);
+                _log.Warn(ex, "解除 UDP 固定远端异常");
             }
             finally
             {
@@ -457,7 +460,7 @@ namespace Jory.Communication.Sockets
                 }
                 catch (Exception ex)
                 {
-                    Trace.TraceWarning("释放发送参数异常：{0}", ex.Message);
+                    _log.Warn(ex, "释放发送参数异常");
                 }
             }
 
@@ -847,7 +850,7 @@ namespace Jory.Communication.Sockets
         /// <param name="error">套接字错误码</param>
         private void RaiseSendFailed(EndPoint remoteEndPoint, SocketError error)
         {
-            Trace.TraceWarning("UDP 数据报发送失败：{0} → {1}", remoteEndPoint, error);
+            _log.Warn("UDP 数据报发送失败：{0} → {1}", remoteEndPoint, error);
 
             var handler = SendFailed;
             if (handler == null) return;
@@ -858,7 +861,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("发送失败回调异常：{0}", ex);
+                _log.Error(ex, "发送失败回调异常");
             }
         }
 
@@ -867,7 +870,7 @@ namespace Jory.Communication.Sockets
         /// <param name="error">套接字错误码</param>
         private void RaiseReceiveFailed(EndPoint remoteEndPoint, SocketError error)
         {
-            Trace.TraceWarning("UDP 数据报接收失败：{0} → {1}", remoteEndPoint, error);
+            _log.Warn("UDP 数据报接收失败：{0} → {1}", remoteEndPoint, error);
 
             var handler = ReceiveFailed;
             if (handler == null) return;
@@ -878,7 +881,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("接收失败回调异常：{0}", ex);
+                _log.Error(ex, "接收失败回调异常");
             }
         }
 
@@ -889,7 +892,7 @@ namespace Jory.Communication.Sockets
             var handler = Error;
             if (handler == null)
             {
-                Trace.TraceWarning("UDP 端点异常未被处理：{0}", exception);
+                _log.Warn(exception, "UDP 端点异常未被处理");
                 return;
             }
 
@@ -899,7 +902,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("错误回调异常：{0}", ex);
+                _log.Error(ex, "错误回调异常");
             }
         }
 
@@ -916,7 +919,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("端点关闭回调异常：{0}", ex);
+                _log.Error(ex, "端点关闭回调异常");
             }
         }
 
@@ -955,7 +958,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("关闭 UDP Socket 异常：{0}", ex.Message);
+                _log.Warn(ex, "关闭 UDP Socket 异常");
             }
         }
 

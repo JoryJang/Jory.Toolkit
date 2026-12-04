@@ -13,7 +13,7 @@ namespace Jory.Communication
     /// <para>内部委托现有 <see cref="SerialPortTransport"/>，接收回调在串口 IO 线程触发。</para>
     /// <para>串口内核以 bool 返回失败原因，本类把它转成异常，让状态机能够识别打开/写出失败。</para>
     /// </remarks>
-    public sealed class SerialComm : CommBase
+    public sealed class SerialComm : StreamConnectionBase
     {
         /// <summary>委托的现有串口内核</summary>
         private readonly SerialPortTransport _inner;

@@ -1,7 +1,7 @@
 using System;
-using System.Diagnostics;
 using System.IO.Ports;
 using System.Threading;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Serial
 {
@@ -11,6 +11,9 @@ namespace Jory.Communication.Serial
     /// </summary>
     public sealed class SerialPortTransport : IDisposable
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(SerialPortTransport));
+
         /// <summary>底层串口实例，生命周期与当前对象一致，仅用于切换配置不重新创建</summary>
         private readonly SerialPort _port;
 
@@ -256,7 +259,7 @@ namespace Jory.Communication.Serial
                 }
                 catch (Exception ex)
                 {
-                    Trace.TraceWarning("关闭串口异常：{0}", ex.Message);
+                    _log.Warn(ex, "关闭串口异常");
                 }
 
                 _port.DataReceived -= OnPortDataReceived;
@@ -352,7 +355,7 @@ namespace Jory.Communication.Serial
         /// <param name="exception">待上报的异常</param>
         private void RaiseError(Exception exception)
         {
-            Trace.TraceError("串口异常：{0}", exception);
+            _log.Error(exception, "串口异常");
 
             var handler = Error;
             if (handler == null) return;
@@ -363,7 +366,7 @@ namespace Jory.Communication.Serial
             }
             catch (Exception ex)
             {
-                Trace.TraceError("串口错误回调异常：{0}", ex);
+                _log.Error(ex, "串口错误回调异常");
             }
         }
     }

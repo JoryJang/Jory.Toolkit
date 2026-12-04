@@ -1,6 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Net.Sockets;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Sockets
 {
@@ -10,6 +10,9 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public static class SocketExtensions
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(SocketExtensions));
+
         /// <summary>
         /// 配置 TCP 保活。keepAliveTime 与 keepAliveInterval 仅在 Windows 生效。
         /// </summary>
@@ -44,7 +47,7 @@ namespace Jory.Communication.Sockets
                 }
                 catch (SocketException ex)
                 {
-                    Trace.TraceWarning("设置保活时间失败（已启用 SO_KEEPALIVE）：{0}", ex.Message);
+                    _log.Warn(ex, "设置保活时间失败（已启用 SO_KEEPALIVE）");
                     return true;
                 }
 
@@ -52,7 +55,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("设置保活失败：{0}", ex.Message);
+                _log.Warn(ex, "设置保活失败");
                 return false;
             }
         }
@@ -73,7 +76,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("设置 NoDelay 失败：{0}", ex.Message);
+                _log.Warn(ex, "设置 NoDelay 失败");
                 return false;
             }
         }
@@ -96,7 +99,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("设置缓冲区尺寸失败：{0}", ex.Message);
+                _log.Warn(ex, "设置缓冲区尺寸失败");
                 ok = false;
             }
 

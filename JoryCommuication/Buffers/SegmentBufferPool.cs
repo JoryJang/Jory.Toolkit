@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Buffers
 {
@@ -21,6 +21,9 @@ namespace Jory.Communication.Buffers
 
         /// <summary>默认段数量上限，默认池容量 = 8 * 512KB = 4MB</summary>
         public const int DefaultMaxSegments = 8;
+
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(SegmentBufferPool));
 
         /// <summary>段索引，按数组引用比较（普通字典会逐元素比较内容，开销不可接受）</summary>
         private readonly ConcurrentDictionary<byte[], Segment> _segments =
@@ -115,7 +118,7 @@ namespace Jory.Communication.Buffers
                 {
                     if (Interlocked.Exchange(ref _exhaustedLogged, 1) == 0)
                     {
-                        Trace.TraceWarning(
+                        _log.Warn(
                             "缓冲区池已耗尽：blockSize={0}, segments={1}，请提高 MaxSegments 或降低并发。",
                             _blockSize,
                             SegmentCount);

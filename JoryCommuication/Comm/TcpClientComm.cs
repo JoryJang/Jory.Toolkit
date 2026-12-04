@@ -1,9 +1,10 @@
 using System;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
+using Jory.Communication.Logging;
 using Jory.Communication.Sockets;
 
 namespace Jory.Communication
@@ -12,12 +13,15 @@ namespace Jory.Communication
     /// TCP 客户端通信：只负责单次连接的打开/收发/关闭，不做重连。
     /// </summary>
     /// <remarks>
-    /// <para>内部委托现有 SAEA 内核 <see cref="TcpClientConnection"/>（AutoReconnect 固定为 false），保留零拷贝与单在途发送循环。</para>
-    /// <para>重连职责归位到上层：需要自动重连时用 <see cref="TcpReconnectManager"/> 包裹本类，或直接用 <see cref="TcpClientConnection"/>。</para>
+    /// <para>内部委托 <see cref="TcpClientConnection"/>，保留零拷贝与单在途发送循环。</para>
+    /// <para>重连职责归位到上层：需要自动重连时用 <see cref="ReconnectManager"/> 包裹本类。</para>
     /// </remarks>
-    public sealed class TcpClientComm : CommBase
+    public sealed class TcpClientComm : StreamConnectionBase
     {
-        /// <summary>委托的现有内核，生命周期由本类负责</summary>
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(TcpClientComm));
+
+        /// <summary>委托的内核连接，生命周期由本类负责</summary>
         private readonly TcpClientConnection _inner;
 
         /// <summary>保护 _openTcs 的同步对象</summary>
@@ -39,24 +43,25 @@ namespace Jory.Communication
         /// <param name="endPoint">服务端端点</param>
         /// <param name="name">实例名，为空时取 "TCP 端点"</param>
         public TcpClientComm(EndPoint endPoint, string name = null)
-            : this(new TcpClientConnection(endPoint, (IPacketReader)null), name ?? ("TCP " + endPoint))
+            : this(new TcpClientConnection(endPoint), name ?? ("TCP " + endPoint))
         {
         }
 
-        /// <summary>统一构造入口：关闭内核自动重连并挂接转发事件</summary>
-        /// <param name="connection">现有内核连接对象</param>
+        /// <summary>统一构造入口：挂接内核事件转发</summary>
+        /// <param name="connection">内核连接对象</param>
         /// <param name="name">实例名</param>
         private TcpClientComm(TcpClientConnection connection, string name)
             : base(name)
         {
             _inner = connection;
-            _inner.AutoReconnect = false;
 
             _inner.Connected += OnInnerConnected;
             _inner.ConnectFailed += OnInnerConnectFailed;
             _inner.Closed += OnInnerClosed;
             _inner.DataReceived += OnInnerDataReceived;
+            _inner.PacketsReceived += OnInnerPacketsReceived;
             _inner.Error += OnInnerError;
+            _inner.BackpressureChanged += OnInnerBackpressureChanged;
         }
 
         /// <summary>服务端端点</summary>
@@ -77,6 +82,29 @@ namespace Jory.Communication
             get { return _inner.IsConnected; }
         }
 
+        /// <summary>当前会话是否可接受新数据；未连接或背压期间为 false</summary>
+        public bool IsWritable
+        {
+            get
+            {
+                TcpSession session = _inner.Session;
+                return session != null && !session.IsClosed && session.IsWritable;
+            }
+        }
+
+        /// <summary>当前会话发送积压字节数；未连接时为 0</summary>
+        public long PendingSendBytes
+        {
+            get
+            {
+                TcpSession session = _inner.Session;
+                return session == null ? 0 : session.PendingSendBytes;
+            }
+        }
+
+        /// <summary>当前会话可写状态变化时触发</summary>
+        public event EventHandler<bool> BackpressureChanged;
+
         /// <summary>连接成功后立即发送的负载</summary>
         public byte[] ConnectPayload
         {
@@ -96,6 +124,16 @@ namespace Jory.Communication
         {
             get { return _inner.ConnectTimeout; }
             set { _inner.ConnectTimeout = value; }
+        }
+
+        /// <summary>
+        /// 分包器工厂：每次连接成功调用一次，产出的实例由本类随会话释放。
+        /// 需在打开之前设置；为 null 时只触发 DataReceived，不分包。
+        /// </summary>
+        public Func<IPacketReader> PacketReaderFactory
+        {
+            get { return _inner.PacketReaderFactory; }
+            set { _inner.PacketReaderFactory = value; }
         }
 
         /// <summary>调用方附加的业务数据，建立会话时同步写入会话 Tag</summary>
@@ -129,7 +167,7 @@ namespace Jory.Communication
                     }
                     catch (Exception ex)
                     {
-                        Trace.TraceWarning("{0} 取消连接时停止内核异常：{1}", Name, ex.Message);
+                        _log.Warn(ex, "{0} 取消连接时停止内核异常", Name);
                     }
 
                     tcs.TrySetCanceled();
@@ -163,7 +201,12 @@ namespace Jory.Communication
         /// <exception cref="InvalidOperationException">内核无可用会话</exception>
         protected override Task SendCoreAsync(byte[] data, CancellationToken ct)
         {
-            if (!_inner.Send(data)) throw new InvalidOperationException(Name + " 无可用会话，无法发送。");
+            if (!_inner.Send(data))
+            {
+                throw new InvalidOperationException(
+                    Name + (_inner.IsConnected ? " 发送积压已达上限，请稍后重试。" : " 无可用会话，无法发送。"));
+            }
+
             return Task.FromResult(true);
         }
 
@@ -174,8 +217,12 @@ namespace Jory.Communication
             _inner.ConnectFailed -= OnInnerConnectFailed;
             _inner.Closed -= OnInnerClosed;
             _inner.DataReceived -= OnInnerDataReceived;
+            _inner.PacketsReceived -= OnInnerPacketsReceived;
             _inner.Error -= OnInnerError;
+            _inner.BackpressureChanged -= OnInnerBackpressureChanged;
             _inner.Dispose();
+
+            BackpressureChanged = null;
         }
 
         /// <summary>连接建立：完成在途的打开动作</summary>
@@ -190,8 +237,7 @@ namespace Jory.Communication
         /// <param name="connection">来源连接</param>
         /// <param name="endPoint">目标端点</param>
         /// <param name="error">套接字错误码</param>
-        /// <param name="attempt">尝试次数</param>
-        private void OnInnerConnectFailed(TcpClientConnection connection, EndPoint endPoint, SocketError error, int attempt)
+        private void OnInnerConnectFailed(TcpClientConnection connection, EndPoint endPoint, SocketError error)
         {
             var exception = new SocketException((int)error);
             TaskCompletionSource<bool> tcs = TakeOpenTcs(null);
@@ -218,9 +264,33 @@ namespace Jory.Communication
         /// <param name="data">本次接收的数据副本</param>
         private void OnInnerDataReceived(TcpClientConnection connection, byte[] data)
         {
-            TcpSession session = connection.Session;
-            EndPoint remote = session != null ? session.RemoteEndPoint : connection.ServerEndPoint;
-            RaiseData(data, remote != null ? remote.ToString() : null);
+            RaiseData(data, RemoteDescription(connection));
+        }
+
+        /// <summary>转发分包结果</summary>
+        /// <param name="connection">来源连接</param>
+        /// <param name="packets">本次解析出的完整包</param>
+        private void OnInnerPacketsReceived(TcpClientConnection connection, IList<byte[]> packets)
+        {
+            RaisePackets(packets, RemoteDescription(connection));
+        }
+
+        /// <summary>转发可写状态变化</summary>
+        /// <param name="connection">来源连接</param>
+        /// <param name="writable">当前是否可写</param>
+        private void OnInnerBackpressureChanged(TcpClientConnection connection, bool writable)
+        {
+            var handler = BackpressureChanged;
+            if (handler == null) return;
+
+            try
+            {
+                handler(this, writable);
+            }
+            catch (Exception ex)
+            {
+                RaiseError(ex);
+            }
         }
 
         /// <summary>错误转发：有在途打开动作时交给它失败，否则上报到 ErrorOccurred</summary>
@@ -231,6 +301,16 @@ namespace Jory.Communication
             TaskCompletionSource<bool> tcs = TakeOpenTcs(null);
             if (tcs != null) tcs.TrySetException(exception);
             else RaiseError(exception);
+        }
+
+        /// <summary>取对端描述：优先当前会话端点，断开后回退到目标端点</summary>
+        /// <param name="connection">来源连接</param>
+        /// <returns>端点字符串，均不可用时为 null</returns>
+        private static string RemoteDescription(TcpClientConnection connection)
+        {
+            TcpSession session = connection.Session;
+            EndPoint remote = session != null ? session.RemoteEndPoint : connection.ServerEndPoint;
+            return remote != null ? remote.ToString() : null;
         }
 
         /// <summary>取出并清空在途打开完成源</summary>

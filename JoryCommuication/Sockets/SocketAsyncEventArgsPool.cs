@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.Net.Sockets;
 using System.Threading;
 using Jory.Communication.Buffers;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication.Sockets
 {
@@ -14,6 +14,9 @@ namespace Jory.Communication.Sockets
     /// </summary>
     public sealed class SocketAsyncEventArgsPool : IDisposable
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(SocketAsyncEventArgsPool));
+
         /// <summary>空闲对象栈，后进先出以优先复用最近归还的对象</summary>
         private readonly ConcurrentStack<SocketAsyncEventArgs> _freeItems = new ConcurrentStack<SocketAsyncEventArgs>();
 
@@ -170,7 +173,7 @@ namespace Jory.Communication.Sockets
             var owner = args.UserToken as ISocketOperationOwner;
             if (owner == null)
             {
-                Trace.TraceWarning("SocketAsyncEventArgs 完成回调缺少 ISocketOperationOwner，操作 {0} 被忽略。", args.LastOperation);
+                _log.Warn("SocketAsyncEventArgs 完成回调缺少 ISocketOperationOwner，操作 {0} 被忽略。", args.LastOperation);
                 return;
             }
 
@@ -188,7 +191,7 @@ namespace Jory.Communication.Sockets
             }
             catch (Exception ex)
             {
-                Trace.TraceError("释放 SocketAsyncEventArgs 异常：{0}", ex);
+                _log.Error(ex, "释放 SocketAsyncEventArgs 异常");
             }
         }
     }

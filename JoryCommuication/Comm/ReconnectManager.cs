@@ -1,34 +1,40 @@
 using System;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication
 {
     /// <summary>
-    /// TCP 重连管理器：把"连接生命周期"与"重连策略"解耦，是 <see cref="CommBase"/> 不做重连这一职责归位的落点。
+    /// 重连管理器：把"连接生命周期"与"重连策略"解耦，是 <see cref="ConnectionBase"/> 不做重连这一职责归位的唯一落点。
     /// </summary>
     /// <remarks>
-    /// <para>持有一个 <see cref="TcpClientComm"/>（其内核已关闭自动重连），订阅其 <see cref="CommBase.StateChanged"/>，
-    /// 状态跌回 Closed 时按指数退避重建连接。</para>
-    /// <para>退避参数：<see cref="InitialDelay"/> 起，每次失败翻倍并封顶于 <see cref="MaxDelay"/>。</para>
+    /// <para>持有一个 <see cref="IComm"/>，订阅其 <see cref="IComm.StateChanged"/>，
+    /// 状态跌回 Closed 时按指数退避 + 随机抖动重建连接。</para>
+    /// <para>退避参数：<see cref="InitialDelay"/> 起，每次失败翻倍并封顶于 <see cref="MaxDelay"/>，
+    /// 实际延迟乘以 0.5～1.0 的随机系数，避免大量客户端同时重连形成惊群。</para>
+    /// <para>已建立连接断开后的首次重建等待 <see cref="ReconnectDelay"/>，
+    /// 防止"对端 accept 后立即关闭"导致热循环。</para>
     /// </remarks>
-    public sealed class TcpReconnectManager : IDisposable
+    public sealed class ReconnectManager : IDisposable
     {
+        /// <summary>本类日志器</summary>
+        private static readonly ILogger _log = Log.For(typeof(ReconnectManager));
+
         /// <summary>保护退避状态与停止标记的同步对象</summary>
         private readonly object _sync = new object();
 
-        /// <summary>被管理的客户端通信，生命周期由本类负责</summary>
-        private readonly TcpClientComm _comm;
+        /// <summary>被管理的通信实例，生命周期由本类负责</summary>
+        private readonly IComm _comm;
+
+        /// <summary>抖动随机源，仅在持有 _sync 时使用</summary>
+        private readonly Random _random = new Random();
 
         /// <summary>连接循环运行标记，1 表示已有循环在驱动</summary>
         private int _loopActive;
 
         /// <summary>当前连接轮次的失败次数，成功后归零</summary>
         private int _attempt;
-
-        /// <summary>下次重连延迟毫秒</summary>
-        private int _currentDelay;
 
         /// <summary>停止标记，为 true 时不再发起连接与重连</summary>
         private bool _stopped = true;
@@ -39,20 +45,19 @@ namespace Jory.Communication
         /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
 
-        /// <summary>以被管理的客户端通信创建重连管理器</summary>
-        /// <param name="comm">客户端通信实例，其所有权转移给本类</param>
+        /// <summary>以被管理的通信实例创建重连管理器</summary>
+        /// <param name="comm">通信实例，其所有权转移给本类</param>
         /// <exception cref="ArgumentNullException"><paramref name="comm"/> 为 null</exception>
-        public TcpReconnectManager(TcpClientComm comm)
+        public ReconnectManager(IComm comm)
         {
             if (comm == null) throw new ArgumentNullException("comm");
 
             _comm = comm;
-            _currentDelay = InitialDelay;
             _comm.StateChanged += OnCommStateChanged;
         }
 
-        /// <summary>被管理的客户端通信</summary>
-        public TcpClientComm Comm
+        /// <summary>被管理的通信实例</summary>
+        public IComm Comm
         {
             get { return _comm; }
         }
@@ -65,6 +70,9 @@ namespace Jory.Communication
 
         /// <summary>最大尝试次数，0 表示不限次数</summary>
         public int MaxAttempts { get; set; }
+
+        /// <summary>已建立连接断开后、发起重连前的固定延迟（毫秒），默认 500</summary>
+        public int ReconnectDelay { get; set; } = 500;
 
         /// <summary>是否处于运行状态（未 Stop）</summary>
         public bool IsRunning
@@ -79,7 +87,7 @@ namespace Jory.Communication
         }
 
         /// <summary>每次连接成功（含首次与重连）时触发</summary>
-        public event EventHandler<TcpReconnectManager> Connected;
+        public event EventHandler<ReconnectManager> Connected;
 
         /// <summary>每次连接尝试失败时触发</summary>
         public event EventHandler<CommErrorEventArgs> ConnectFailed;
@@ -100,7 +108,6 @@ namespace Jory.Communication
 
                 _stopped = false;
                 _attempt = 0;
-                _currentDelay = InitialDelay;
                 tcs = new TaskCompletionSource<bool>();
                 _startTcs = tcs;
             }
@@ -116,7 +123,6 @@ namespace Jory.Communication
             {
                 _stopped = true;
                 _attempt = 0;
-                _currentDelay = InitialDelay;
             }
 
             try
@@ -125,7 +131,7 @@ namespace Jory.Communication
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("停止重连管理器时关闭连接异常：{0}", ex.Message);
+                _log.Warn(ex, "停止重连管理器时关闭连接异常");
             }
         }
 
@@ -147,7 +153,7 @@ namespace Jory.Communication
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("释放重连管理器时异常：{0}", ex.Message);
+                _log.Warn(ex, "释放重连管理器时异常");
             }
 
             Connected = null;
@@ -198,10 +204,7 @@ namespace Jory.Communication
                         {
                             _attempt++;
                             giveUp = _stopped || _disposed != 0 || (MaxAttempts > 0 && _attempt >= MaxAttempts);
-                            delay = _currentDelay;
-
-                            long next = (long)_currentDelay * 2;
-                            _currentDelay = next > MaxDelay ? MaxDelay : (int)next;
+                            delay = ComputeDelayLocked(_attempt);
                         }
 
                         RaiseConnectFailed(ex);
@@ -219,7 +222,6 @@ namespace Jory.Communication
                     lock (_sync)
                     {
                         _attempt = 0;
-                        _currentDelay = InitialDelay;
                     }
 
                     CompleteStart(true, null);
@@ -232,7 +234,23 @@ namespace Jory.Communication
             }
         }
 
-        /// <summary>连接状态变化：跌回 Closed 且未停止时重新驱动连接循环</summary>
+        /// <summary>
+        /// 计算第 attempt 次失败后的退避延迟：指数翻倍封顶后再乘以 0.5～1.0 的随机系数。
+        /// 调用方需持有 _sync。
+        /// </summary>
+        /// <param name="attempt">当前失败次数，从 1 开始</param>
+        /// <returns>实际延迟毫秒</returns>
+        private int ComputeDelayLocked(int attempt)
+        {
+            int exponent = Math.Min(attempt - 1, 30);
+            double raw = InitialDelay * Math.Pow(2, exponent);
+            if (raw > MaxDelay) raw = MaxDelay;
+
+            double jittered = raw * (0.5 + _random.NextDouble() * 0.5);
+            return jittered < 0 ? 0 : (int)jittered;
+        }
+
+        /// <summary>连接状态变化：跌回 Closed 且未停止时按 ReconnectDelay 重新驱动连接循环</summary>
         /// <param name="sender">来源通信</param>
         /// <param name="state">新状态</param>
         private void OnCommStateChanged(object sender, CommState state)
@@ -244,7 +262,30 @@ namespace Jory.Communication
                 if (_stopped || _disposed != 0) return;
             }
 
-            EnsureConnecting();
+            ScheduleReconnect();
+        }
+
+        /// <summary>等待 ReconnectDelay 后驱动连接循环，防止对端立即关闭造成热循环</summary>
+        private void ScheduleReconnect()
+        {
+            int delay = ReconnectDelay;
+            if (delay <= 0)
+            {
+                EnsureConnecting();
+                return;
+            }
+
+            Task.Run(async delegate
+            {
+                await Task.Delay(delay).ConfigureAwait(false);
+
+                lock (_sync)
+                {
+                    if (_stopped || _disposed != 0) return;
+                }
+
+                EnsureConnecting();
+            });
         }
 
         /// <summary>完成在途的首次连接等待，并触发相应事件</summary>
@@ -272,7 +313,7 @@ namespace Jory.Communication
         /// <summary>触发连接成功事件，订阅者异常仅写错误日志</summary>
         private void RaiseConnected()
         {
-            EventHandler<TcpReconnectManager> handler = Connected;
+            EventHandler<ReconnectManager> handler = Connected;
             if (handler == null) return;
 
             try
@@ -281,7 +322,7 @@ namespace Jory.Communication
             }
             catch (Exception ex)
             {
-                Trace.TraceError("重连成功回调异常：{0}", ex);
+                _log.Error(ex, "重连成功回调异常");
             }
         }
 
@@ -292,7 +333,7 @@ namespace Jory.Communication
             EventHandler<CommErrorEventArgs> handler = ConnectFailed;
             if (handler == null)
             {
-                Trace.TraceWarning("重连失败：{0}", error);
+                _log.Warn("重连失败：{0}", error);
                 return;
             }
 
@@ -302,7 +343,7 @@ namespace Jory.Communication
             }
             catch (Exception ex)
             {
-                Trace.TraceError("重连失败回调异常：{0}", ex);
+                _log.Error(ex, "重连失败回调异常");
             }
         }
 

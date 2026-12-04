@@ -7,31 +7,36 @@ using System.Threading.Tasks;
 namespace Jory.Communication
 {
     /// <summary>
-    /// HTTP 通信：请求-响应模型，没有服务端主动推送。
+    /// HTTP 通信：请求-响应模型，没有服务端主动推送，因此不实现 <see cref="IStreamConnection"/>。
     /// </summary>
     /// <remarks>
     /// <para>
-    /// 约定 <see cref="CommBase.SendAsync"/> 表示"POST 到 BaseUrl"，响应体经 <see cref="CommBase.DataReceived"/> 抛回，
-    /// 便于与其它协议统一订阅；需要拿返回值时直接用 <see cref="GetAsync"/> / <see cref="PostAsync"/> / <see cref="RequestAsync"/>。
+    /// 请求结果通过返回值交付（<see cref="RequestAsync"/> / <see cref="GetAsync"/> / <see cref="PostAsync"/>），
+    /// 请求与响应一一对应，不存在流式连接里"响应体经事件抛回"的关联问题。
     /// </para>
     /// <para>
+    /// HttpClient 在首次打开时创建并长期复用（关闭后再次打开仍复用），可注入外部实例交由调用方管理生命周期。
     /// .NET Framework 4.5.2 没有 SocketsHttpHandler，连接池老化改用
     /// <see cref="ServicePoint.ConnectionLeaseTimeout"/> 控制，避免 DNS 变更后长期复用旧连接。
     /// </para>
     /// </remarks>
-    public sealed class HttpComm : CommBase
+    public sealed class HttpComm : ConnectionBase, IRequestResponseClient
     {
         /// <summary>规范化后的基地址，始终以 '/' 结尾</summary>
         private readonly string _baseUrl;
 
-        /// <summary>当前 HttpClient，未打开时为 null</summary>
+        /// <summary>外部注入的 HttpClient，为 null 时由本类创建并负责释放</summary>
+        private readonly HttpClient _injectedHttp;
+
+        /// <summary>当前 HttpClient，首次打开时确定，关闭后保留复用</summary>
         private HttpClient _http;
 
         /// <summary>以基地址创建 HTTP 通信</summary>
         /// <param name="baseUrl">基地址，如 http://127.0.0.1:8080/api/</param>
-        /// <param name="timeout">请求超时，为 null 时取 10 秒</param>
+        /// <param name="timeout">请求超时，为 null 时取 10 秒；仅对内部创建的 HttpClient 生效</param>
+        /// <param name="httpClient">外部 HttpClient，为 null 时由本类创建；注入实例不会被本类释放</param>
         /// <exception cref="ArgumentException"><paramref name="baseUrl"/> 为空</exception>
-        public HttpComm(string baseUrl, TimeSpan? timeout = null)
+        public HttpComm(string baseUrl, TimeSpan? timeout = null, HttpClient httpClient = null)
             : base("HTTP " + baseUrl)
         {
             if (string.IsNullOrWhiteSpace(baseUrl)) throw new ArgumentException("baseUrl 不能为空", "baseUrl");
@@ -39,9 +44,10 @@ namespace Jory.Communication
             _baseUrl = baseUrl.TrimEnd('/') + "/";
             Timeout = timeout ?? TimeSpan.FromSeconds(10);
             PooledConnectionLifetime = TimeSpan.FromMinutes(5);
+            _injectedHttp = httpClient;
         }
 
-        /// <summary>请求超时，打开之前设置</summary>
+        /// <summary>请求超时，打开之前设置；仅对内部创建的 HttpClient 生效</summary>
         public TimeSpan Timeout { get; set; }
 
         /// <summary>连接池租约时长，替代 SocketsHttpHandler.PooledConnectionLifetime，打开之前设置</summary>
@@ -56,11 +62,19 @@ namespace Jory.Communication
             get { return _baseUrl; }
         }
 
-        /// <summary>创建 HttpClient 并配置连接池老化</summary>
+        /// <summary>确认或创建 HttpClient；内部实例只创建一次，关闭后复用</summary>
         /// <param name="ct">未使用，创建客户端为同步动作</param>
         /// <returns>已完成的 Task</returns>
         protected override Task OpenCoreAsync(CancellationToken ct)
         {
+            if (_http != null) return Task.FromResult(true);
+
+            if (_injectedHttp != null)
+            {
+                _http = _injectedHttp;
+                return Task.FromResult(true);
+            }
+
             if (Timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException("Timeout", "超时必须为正时长。");
 
             var http = new HttpClient(new HttpClientHandler(), true);
@@ -71,38 +85,11 @@ namespace Jory.Communication
             return Task.FromResult(true);
         }
 
-        /// <summary>释放 HttpClient</summary>
+        /// <summary>关闭通信：HttpClient 保留复用，不在此释放</summary>
         /// <returns>已完成的 Task</returns>
         protected override Task CloseCoreAsync()
         {
-            HttpClient http = _http;
-            _http = null;
-            if (http != null) http.Dispose();
             return Task.FromResult(true);
-        }
-
-        /// <summary>把数据 POST 到 BaseUrl，响应体经 DataReceived 抛回</summary>
-        /// <param name="data">请求体</param>
-        /// <param name="ct">取消令牌</param>
-        /// <returns>已完成的 Task</returns>
-        /// <exception cref="HttpRequestException">响应状态非成功</exception>
-        protected override async Task SendCoreAsync(byte[] data, CancellationToken ct)
-        {
-            HttpClient http = _http;
-            if (http == null) throw new InvalidOperationException(Name + " 未打开。");
-
-            using (var request = new HttpRequestMessage(HttpMethod.Post, new Uri(_baseUrl)))
-            {
-                request.Headers.ExpectContinue = Expect100Continue;
-                request.Content = new ByteArrayContent(data);
-
-                using (HttpResponseMessage response = await http.SendAsync(request, ct).ConfigureAwait(false))
-                {
-                    response.EnsureSuccessStatusCode();
-                    byte[] body = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                    RaiseData(body, _baseUrl);
-                }
-            }
         }
 
         /// <summary>发送 GET 请求并返回响应体</summary>
@@ -124,7 +111,7 @@ namespace Jory.Communication
             return RequestAsync(HttpMethod.Post, relative, body, ct);
         }
 
-        /// <summary>发送任意方法的请求并返回响应体（不经过 DataReceived）</summary>
+        /// <summary>发送任意方法的请求并返回响应体</summary>
         /// <param name="method">HTTP 方法</param>
         /// <param name="relative">相对路径，为空时请求 BaseUrl</param>
         /// <param name="body">请求体，可为 null</param>
@@ -137,6 +124,7 @@ namespace Jory.Communication
             CancellationToken ct = default(CancellationToken))
         {
             if (method == null) throw new ArgumentNullException("method");
+            ThrowIfDisposed();
 
             HttpClient http = _http;
             if (!IsOpen || http == null) throw new InvalidOperationException(Name + " 未打开。");
@@ -156,12 +144,14 @@ namespace Jory.Communication
             }
         }
 
-        /// <summary>释放 HttpClient，重复调用无副作用</summary>
+        /// <summary>释放内部创建的 HttpClient，注入实例不释放，重复调用无副作用</summary>
         protected override void DisposeCore()
         {
+            if (_injectedHttp != null || _http == null) return;
+
             HttpClient http = _http;
             _http = null;
-            if (http != null) http.Dispose();
+            http.Dispose();
         }
 
         /// <summary>按 PooledConnectionLifetime 设置 ServicePoint 的连接租约，替代 SocketsHttpHandler 的老化控制</summary>

@@ -13,12 +13,13 @@ namespace Jory.Communication
     /// TCP 服务端通信：负责绑定监听、接受连接，并把每个接入连接暴露为 <see cref="TcpSessionComm"/>。
     /// </summary>
     /// <remarks>
-    /// <para>服务端本身没有"单一对端"，因此 <see cref="CommBase.SendAsync"/> 不支持，群发请用 <see cref="Broadcast"/>。</para>
-    /// <para>内部委托现有 <see cref="TcpServer"/>（SAEA 接受循环 + 共享缓冲区池），会话生命周期仍由服务端管理。</para>
+    /// <para>服务端没有"单一对端"，因此不实现 <see cref="IStreamConnection"/>；群发请用 <see cref="Broadcast"/>，
+    /// 单播请对 <see cref="TcpSessionComm"/> 调用 <see cref="IStreamConnection.SendAsync"/>。</para>
+    /// <para>内部委托 <see cref="TcpServer"/>（SAEA 接受循环 + 共享缓冲区池），会话生命周期仍由服务端管理。</para>
     /// </remarks>
-    public sealed class TcpServerComm : CommBase
+    public sealed class TcpServerComm : ConnectionBase, IListener<TcpSessionComm>
     {
-        /// <summary>委托的现有服务端内核</summary>
+        /// <summary>委托的服务端内核</summary>
         private readonly TcpServer _inner;
 
         /// <summary>活动会话视图表，键为会话 Id，会话关闭时移除</summary>
@@ -49,13 +50,13 @@ namespace Jory.Communication
         /// <summary>当前活动会话数量</summary>
         public int SessionCount
         {
-            get { return _inner.SessionCount; }
+            get { return _views.Count; }
         }
 
-        /// <summary>当前活动会话快照</summary>
-        public IReadOnlyCollection<TcpSession> Sessions
+        /// <summary>当前活动会话视图快照</summary>
+        public IReadOnlyCollection<TcpSessionComm> Sessions
         {
-            get { return _inner.Sessions; }
+            get { return new List<TcpSessionComm>(_views.Values); }
         }
 
         /// <summary>监听队列长度，默认 512，需在打开之前设置</summary>
@@ -116,17 +117,6 @@ namespace Jory.Communication
             _inner.Stop();
             DisposeViews();
             return Task.FromResult(true);
-        }
-
-        /// <summary>服务端没有单一对端，统一发送入口不支持</summary>
-        /// <param name="data">未使用</param>
-        /// <param name="ct">未使用</param>
-        /// <returns>不会正常返回</returns>
-        /// <exception cref="NotSupportedException">总是抛出，请改用 <see cref="Broadcast"/> 或会话级发送</exception>
-        protected override Task SendCoreAsync(byte[] data, CancellationToken ct)
-        {
-            throw new NotSupportedException(
-                Name + " 是服务端，没有单一对端；群发请用 Broadcast，单播请对 TcpSessionComm 调用 SendAsync。");
         }
 
         /// <summary>向全部活动会话广播一段数据</summary>

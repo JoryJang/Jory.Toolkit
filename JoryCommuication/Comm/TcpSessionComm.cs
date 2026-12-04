@@ -8,13 +8,13 @@ using Jory.Communication.Sockets;
 namespace Jory.Communication
 {
     /// <summary>
-    /// 服务端接入会话的统一视图：把一个已建立的 <see cref="TcpSession"/> 暴露为 <see cref="CommBase"/>。
+    /// 服务端接入会话的统一视图：把一个已建立的 <see cref="TcpSession"/> 暴露为 <see cref="IStreamConnection"/>。
     /// </summary>
     /// <remarks>
-    /// <para>会话在创建时已建立，因此状态初始即为 Open；<see cref="CommBase.OpenAsync"/> 为幂等的空动作。</para>
+    /// <para>会话在创建时已建立，因此状态初始即为 Open；<see cref="ConnectionBase.OpenAsync"/> 为幂等的空动作。</para>
     /// <para>底层 <see cref="TcpSession"/> 的所有权归 <see cref="TcpServer"/>，本类只做契约映射，不释放会话。</para>
     /// </remarks>
-    public sealed class TcpSessionComm : CommBase
+    public sealed class TcpSessionComm : StreamConnectionBase
     {
         /// <summary>被包装的会话，所有权属于服务端</summary>
         private readonly TcpSession _session;
@@ -38,6 +38,7 @@ namespace Jory.Communication
             _session.PacketsReceived += OnSessionPacketsReceived;
             _session.Closed += OnSessionClosed;
             _session.Error += OnSessionError;
+            _session.BackpressureChanged += OnSessionBackpressureChanged;
 
             MarkEstablished();
         }
@@ -66,8 +67,20 @@ namespace Jory.Communication
             get { return _session.PacketReader; }
         }
 
-        /// <summary>分包器解析出一个及以上完整包时触发（粘包分帧仍归上层，不进基类契约）</summary>
-        public event EventHandler<SessionPacketsEventArgs> PacketsReceived;
+        /// <summary>当前是否可接受新数据；背压期间为 false，应暂停发送</summary>
+        public bool IsWritable
+        {
+            get { return _session.IsWritable; }
+        }
+
+        /// <summary>发送积压字节数，含正在发送的一块</summary>
+        public long PendingSendBytes
+        {
+            get { return _session.PendingSendBytes; }
+        }
+
+        /// <summary>可写状态变化时触发，与底层会话同步</summary>
+        public event EventHandler<bool> BackpressureChanged;
 
         /// <summary>会话已建立，无需再做打开动作</summary>
         /// <param name="ct">未使用</param>
@@ -92,7 +105,12 @@ namespace Jory.Communication
         /// <exception cref="InvalidOperationException">会话已关闭</exception>
         protected override Task SendCoreAsync(byte[] data, CancellationToken ct)
         {
-            if (!_session.Send(data)) throw new InvalidOperationException(Name + " 会话已关闭，无法发送。");
+            if (!_session.Send(data))
+            {
+                throw new InvalidOperationException(
+                    Name + (_session.IsClosed ? " 会话已关闭，无法发送。" : " 发送积压已达上限，请稍后重试。"));
+            }
+
             return Task.FromResult(true);
         }
 
@@ -103,7 +121,27 @@ namespace Jory.Communication
             _session.PacketsReceived -= OnSessionPacketsReceived;
             _session.Closed -= OnSessionClosed;
             _session.Error -= OnSessionError;
-            PacketsReceived = null;
+            _session.BackpressureChanged -= OnSessionBackpressureChanged;
+
+            BackpressureChanged = null;
+        }
+
+        /// <summary>转发可写状态变化</summary>
+        /// <param name="session">来源会话</param>
+        /// <param name="writable">当前是否可写</param>
+        private void OnSessionBackpressureChanged(TcpSession session, bool writable)
+        {
+            var handler = BackpressureChanged;
+            if (handler == null) return;
+
+            try
+            {
+                handler(this, writable);
+            }
+            catch (Exception ex)
+            {
+                RaiseError(ex);
+            }
         }
 
         /// <summary>转发原始数据块，来源固定为对端端点</summary>
@@ -119,17 +157,7 @@ namespace Jory.Communication
         /// <param name="packets">本次解析出的完整包</param>
         private void OnSessionPacketsReceived(TcpSession session, IList<byte[]> packets)
         {
-            EventHandler<SessionPacketsEventArgs> handler = PacketsReceived;
-            if (handler == null) return;
-
-            try
-            {
-                handler(this, new SessionPacketsEventArgs(packets, _remote));
-            }
-            catch (Exception ex)
-            {
-                RaiseError(ex);
-            }
+            RaisePackets(packets, _remote);
         }
 
         /// <summary>会话关闭：把状态打回 Closed，交上层决定后续处理</summary>
@@ -147,26 +175,5 @@ namespace Jory.Communication
         {
             RaiseError(exception);
         }
-    }
-
-    /// <summary>
-    /// 分包结果事件参数：一次接收可能解析出零个或多个完整包。
-    /// </summary>
-    public sealed class SessionPacketsEventArgs : EventArgs
-    {
-        /// <summary>创建分包结果事件参数</summary>
-        /// <param name="packets">本次解析出的完整包</param>
-        /// <param name="remote">来源描述</param>
-        public SessionPacketsEventArgs(IList<byte[]> packets, string remote)
-        {
-            Packets = packets ?? new List<byte[]>();
-            Remote = remote;
-        }
-
-        /// <summary>本次解析出的完整包，每个包为独立数组</summary>
-        public IList<byte[]> Packets { get; private set; }
-
-        /// <summary>来源描述，通常为对端端点</summary>
-        public string Remote { get; private set; }
     }
 }

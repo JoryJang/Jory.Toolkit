@@ -1,7 +1,7 @@
 using System;
-using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using Jory.Communication.Logging;
 
 namespace Jory.Communication
 {
@@ -10,7 +10,7 @@ namespace Jory.Communication
     /// </summary>
     /// <remarks>
     /// UDP 的 <see cref="CommState.Open"/> 表示"本地端口已绑定、可收发"，不代表已与对端建立连接；
-    /// 业务不得用 <see cref="CommBase.IsOpen"/> 判断对端可达性。
+    /// 业务不得用 <see cref="IComm.IsOpen"/> 判断对端可达性。
     /// </remarks>
     public enum CommState
     {
@@ -28,10 +28,10 @@ namespace Jory.Communication
     }
 
     /// <summary>
-    /// 接收数据事件参数。<see cref="Data"/> 为本次接收的精确字节副本，可安全长期持有。
+    /// 流式接收数据事件参数。<see cref="Data"/> 为本次接收的精确字节副本，可安全长期持有。
     /// </summary>
     /// <remarks>
-    /// TCP 与串口是字节流，<see cref="Data"/> 只是随机切片，帧解析（长度头、分隔符、CRC）应放在上层分包器完成。
+    /// TCP 与串口是字节流，<see cref="Data"/> 只是随机切片，帧解析（长度头、分隔符、CRC）应放在分包器或上层完成。
     /// </remarks>
     public sealed class DataReceivedEventArgs : EventArgs
     {
@@ -47,7 +47,49 @@ namespace Jory.Communication
         /// <summary>本次接收的精确字节副本</summary>
         public byte[] Data { get; private set; }
 
-        /// <summary>来源描述：TCP 为对端端点、UDP 为数据报来源、串口为端口名、HTTP 为 BaseUrl</summary>
+        /// <summary>来源描述：TCP 为对端端点、串口为端口名</summary>
+        public string Remote { get; private set; }
+    }
+
+    /// <summary>
+    /// 数据报接收事件参数。数据报边界由协议栈保证，一次回调即一个完整数据报。
+    /// </summary>
+    public sealed class DatagramReceivedEventArgs : EventArgs
+    {
+        /// <summary>创建数据报事件参数</summary>
+        /// <param name="payload">负载，null 视为空数组</param>
+        /// <param name="remote">来源端点，可为 null</param>
+        public DatagramReceivedEventArgs(byte[] payload, System.Net.EndPoint remote)
+        {
+            Payload = payload ?? new byte[0];
+            RemoteEndPoint = remote;
+        }
+
+        /// <summary>本次数据报负载</summary>
+        public byte[] Payload { get; private set; }
+
+        /// <summary>数据报来源端点</summary>
+        public System.Net.EndPoint RemoteEndPoint { get; private set; }
+    }
+
+    /// <summary>
+    /// 分包结果事件参数：一次接收可能解析出零个或多个完整包。
+    /// </summary>
+    public sealed class SessionPacketsEventArgs : EventArgs
+    {
+        /// <summary>创建分包结果事件参数</summary>
+        /// <param name="packets">本次解析出的完整包</param>
+        /// <param name="remote">来源描述</param>
+        public SessionPacketsEventArgs(System.Collections.Generic.IList<byte[]> packets, string remote)
+        {
+            Packets = packets ?? new System.Collections.Generic.List<byte[]>();
+            Remote = remote;
+        }
+
+        /// <summary>本次解析出的完整包，每个包为独立数组</summary>
+        public System.Collections.Generic.IList<byte[]> Packets { get; private set; }
+
+        /// <summary>来源描述，通常为对端端点</summary>
         public string Remote { get; private set; }
     }
 
@@ -68,26 +110,19 @@ namespace Jory.Communication
     }
 
     /// <summary>
-    /// 通信基类：只做状态机、事件、发送串行化三件事，连接细节交子类。
+    /// 通信基类：只做状态机、生命周期与错误事件三件事，收发语义由各契约接口定义。
     /// </summary>
     /// <remarks>
-    /// <para>职责边界：不做粘包（交上层 <see cref="IPacketReader"/>），不做重连（交上层 TcpReconnectManager 等管理器）。</para>
-    /// <para>
-    /// <see cref="SendAsync"/> 的完成语义是"已受理（入队）"而非"已送达"，与内核的 bool Send 一致；
-    /// 投递失败统一经 <see cref="ErrorOccurred"/> 与 <see cref="StateChanged"/> 上报。
-    /// </para>
+    /// <para>职责边界：不做粘包（交分包器），不做重连（交 <see cref="ReconnectManager"/>），不定义发送语义。</para>
     /// <para>所有事件均在后台线程触发，业务更新 UI 必须自行 Invoke/Dispatcher，本类不切换同步上下文。</para>
     /// </remarks>
-    public abstract class CommBase : IDisposable
+    public abstract class ConnectionBase : IComm
     {
         /// <summary>保护 _state 读写的同步对象</summary>
         private readonly object _stateLock = new object();
 
         /// <summary>打开/关闭互斥，避免并发 OpenAsync/CloseAsync 交叉</summary>
         private readonly SemaphoreSlim _lifecycleLock = new SemaphoreSlim(1, 1);
-
-        /// <summary>发送串行化，避免多线程下发时两条报文交叉</summary>
-        private readonly SemaphoreSlim _sendLock = new SemaphoreSlim(1, 1);
 
         /// <summary>接收循环的生命周期令牌源，打开时创建、关闭时取消并释放</summary>
         private CancellationTokenSource _lifetimeCts;
@@ -98,15 +133,24 @@ namespace Jory.Communication
         /// <summary>释放标记，0 为可用、1 为已释放</summary>
         private int _disposed;
 
+        /// <summary>本实例日志器，懒创建，分类取实际类型名</summary>
+        private ILogger _logger;
+
         /// <summary>创建通信实例</summary>
         /// <param name="name">实例名，用于日志与异常消息；为空时取类型名</param>
-        protected CommBase(string name)
+        protected ConnectionBase(string name)
         {
             Name = string.IsNullOrWhiteSpace(name) ? GetType().Name : name;
         }
 
         /// <summary>实例名，用于日志与异常消息</summary>
         public string Name { get; private set; }
+
+        /// <summary>本实例日志器，分类为实际类型名，便于宿主按类型过滤</summary>
+        protected ILogger Logger
+        {
+            get { return _logger ?? (_logger = Log.For(GetType())); }
+        }
 
         /// <summary>当前状态</summary>
         public CommState State
@@ -138,9 +182,6 @@ namespace Jory.Communication
                 return cts != null ? cts.Token : CancellationToken.None;
             }
         }
-
-        /// <summary>收到数据时触发</summary>
-        public event EventHandler<DataReceivedEventArgs> DataReceived;
 
         /// <summary>状态变化时触发，参数为新状态</summary>
         public event EventHandler<CommState> StateChanged;
@@ -232,37 +273,6 @@ namespace Jory.Communication
             }
         }
 
-        /// <summary>
-        /// 发送数据。返回"已受理（入队）"而非"已送达"，送达失败经 StateChanged/ErrorOccurred 上报。
-        /// </summary>
-        /// <param name="data">待发送负载，不可为 null</param>
-        /// <param name="ct">只约束本次发送动作</param>
-        /// <returns>发送动作完成的 Task</returns>
-        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
-        /// <exception cref="ObjectDisposedException">实例已释放</exception>
-        /// <exception cref="InvalidOperationException">实例未打开</exception>
-        public async Task SendAsync(byte[] data, CancellationToken ct = default(CancellationToken))
-        {
-            if (data == null) throw new ArgumentNullException("data");
-            ThrowIfDisposed();
-
-            await _sendLock.WaitAsync(ct).ConfigureAwait(false);
-            try
-            {
-                if (!IsOpen) throw new InvalidOperationException(Name + " 未打开，无法发送。");
-                await SendCoreAsync(data, ct).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                RaiseError(ex);
-                throw;
-            }
-            finally
-            {
-                _sendLock.Release();
-            }
-        }
-
         /// <summary>子类实现：执行打开动作（连接、绑定、创建客户端等）</summary>
         /// <param name="ct">只约束本次打开动作</param>
         /// <returns>打开动作完成的 Task</returns>
@@ -272,30 +282,6 @@ namespace Jory.Communication
         /// <returns>关闭动作完成的 Task</returns>
         protected abstract Task CloseCoreAsync();
 
-        /// <summary>子类实现：把数据交给底层内核</summary>
-        /// <param name="data">待发送负载</param>
-        /// <param name="ct">只约束本次发送动作</param>
-        /// <returns>发送动作完成的 Task</returns>
-        protected abstract Task SendCoreAsync(byte[] data, CancellationToken ct);
-
-        /// <summary>供子类上报接收数据，订阅者异常转投 <see cref="ErrorOccurred"/></summary>
-        /// <param name="data">本次接收的字节副本</param>
-        /// <param name="remote">来源描述，可为 null</param>
-        protected void RaiseData(byte[] data, string remote)
-        {
-            EventHandler<DataReceivedEventArgs> handler = DataReceived;
-            if (handler == null) return;
-
-            try
-            {
-                handler(this, new DataReceivedEventArgs(data, remote));
-            }
-            catch (Exception ex)
-            {
-                RaiseError(ex);
-            }
-        }
-
         /// <summary>供子类上报错误，无订阅者时降级为警告日志</summary>
         /// <param name="ex">待上报异常</param>
         protected void RaiseError(Exception ex)
@@ -303,7 +289,7 @@ namespace Jory.Communication
             EventHandler<CommErrorEventArgs> handler = ErrorOccurred;
             if (handler == null)
             {
-                Trace.TraceWarning("{0} 异常未被处理：{1}", Name, ex);
+                Logger.Warn(ex, "{0} 异常未被处理", Name);
                 return;
             }
 
@@ -313,7 +299,7 @@ namespace Jory.Communication
             }
             catch (Exception inner)
             {
-                Trace.TraceError("{0} 错误回调异常：{1}", Name, inner);
+                Logger.Error(inner, "{0} 错误回调异常", Name);
             }
         }
 
@@ -379,16 +365,15 @@ namespace Jory.Communication
             }
             catch (Exception ex)
             {
-                Trace.TraceWarning("{0} 释放时关闭异常：{1}", Name, ex.Message);
+                Logger.Warn(ex, "{0} 释放时关闭异常", Name);
             }
 
             DisposeLifetimeCts();
 
-            // 两个 SemaphoreSlim 不显式释放：未访问 AvailableWaitHandle 时其不持有非托管资源，
+            // 生命周期锁不显式释放：未访问 AvailableWaitHandle 时其不持有非托管资源，
             // 释放反而会让并发在途的 Release() 抛 ObjectDisposedException。
             DisposeCore();
 
-            DataReceived = null;
             StateChanged = null;
             ErrorOccurred = null;
         }
@@ -398,9 +383,9 @@ namespace Jory.Communication
         {
         }
 
-        /// <summary>未释放则抛异常</summary>
+        /// <summary>未释放则抛异常，供子类在公开操作入口调用</summary>
         /// <exception cref="ObjectDisposedException">实例已释放</exception>
-        private void ThrowIfDisposed()
+        protected void ThrowIfDisposed()
         {
             if (Volatile.Read(ref _disposed) != 0) throw new ObjectDisposedException(GetType().FullName);
         }

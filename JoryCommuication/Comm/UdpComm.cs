@@ -13,13 +13,13 @@ namespace Jory.Communication
     /// <remarks>
     /// <para>UDP 无连接，<see cref="CommState.Open"/> 表示"本地端口已绑定、可收发"，不代表对端可达。</para>
     /// <para>
-    /// 配置了固定远端（构造参数 defaultRemote）时用 <see cref="CommBase.SendAsync"/> 即可；
-    /// 多对端场景请用 <see cref="SendToAsync"/>，不塞进基类契约。
+    /// 配置了固定远端（构造参数 defaultRemote）时用 <see cref="SendAsync"/> 即可；
+    /// 多对端场景请用 <see cref="SendToAsync"/>。
     /// </para>
     /// </remarks>
-    public sealed class UdpComm : CommBase
+    public sealed class UdpComm : ConnectionBase, IDatagramChannel
     {
-        /// <summary>委托的现有 UDP 内核</summary>
+        /// <summary>委托的 UDP 内核</summary>
         private readonly UdpEndpoint _inner;
 
         /// <summary>固定远端，为 null 时只支持显式 SendToAsync</summary>
@@ -53,6 +53,9 @@ namespace Jory.Communication
             _inner.ReceiveFailed += OnInnerReceiveFailed;
             _inner.Error += OnInnerError;
         }
+
+        /// <summary>数据报到达时触发，一次回调即一个完整数据报</summary>
+        public event EventHandler<DatagramReceivedEventArgs> DatagramReceived;
 
         /// <summary>实际绑定端点，端口传 0 时在打开后回填系统分配的端口</summary>
         public IPEndPoint LocalEndPoint
@@ -120,19 +123,25 @@ namespace Jory.Communication
             return Task.FromResult(true);
         }
 
-        /// <summary>把数据报发给固定远端</summary>
+        /// <summary>把数据报发给固定远端（本类独有，不属于 <see cref="IDatagramChannel"/> 契约）</summary>
         /// <param name="data">待发送负载</param>
         /// <param name="ct">未使用，发送为入队模型</param>
         /// <returns>已完成的 Task</returns>
-        /// <exception cref="InvalidOperationException">未配置固定远端，或队列积压已满</exception>
-        protected override Task SendCoreAsync(byte[] data, CancellationToken ct)
+        /// <exception cref="ArgumentNullException"><paramref name="data"/> 为 null</exception>
+        /// <exception cref="InvalidOperationException">未配置固定远端、未打开，或队列积压已满</exception>
+        public Task SendAsync(byte[] data, CancellationToken ct = default(CancellationToken))
         {
+            if (data == null) throw new ArgumentNullException("data");
+            ThrowIfDisposed();
+
             if (_inner.RemoteEndPoint == null)
             {
                 throw new InvalidOperationException(Name + " 未配置固定远端，请改用 SendToAsync。");
             }
 
+            if (!IsOpen) throw new InvalidOperationException(Name + " 未打开，无法发送。");
             if (!_inner.Send(data)) throw new InvalidOperationException(Name + " 发送队列已满或端点未打开。");
+
             return Task.FromResult(true);
         }
 
@@ -147,9 +156,11 @@ namespace Jory.Communication
         {
             if (data == null) throw new ArgumentNullException("data");
             if (remote == null) throw new ArgumentNullException("remote");
-            if (!IsOpen) throw new InvalidOperationException(Name + " 未打开，无法发送。");
+            ThrowIfDisposed();
 
+            if (!IsOpen) throw new InvalidOperationException(Name + " 未打开，无法发送。");
             if (!_inner.Send(data, remote)) throw new InvalidOperationException(Name + " 发送队列已满或端点未打开。");
+
             return Task.FromResult(true);
         }
 
@@ -163,6 +174,7 @@ namespace Jory.Communication
             if (!IsOpen) throw new InvalidOperationException(Name + " 未打开，无法发送。");
 
             if (!_inner.Send(packet)) throw new InvalidOperationException(Name + " 发送队列已满或端点未打开。");
+
             return Task.FromResult(true);
         }
 
@@ -206,6 +218,8 @@ namespace Jory.Communication
             _inner.ReceiveFailed -= OnInnerReceiveFailed;
             _inner.Error -= OnInnerError;
             _inner.Dispose();
+
+            DatagramReceived = null;
         }
 
         /// <summary>数据报到达：负载与来源端点映射到统一接收事件</summary>
@@ -213,7 +227,17 @@ namespace Jory.Communication
         /// <param name="packet">已接收的数据报</param>
         private void OnInnerDatagramReceived(UdpEndpoint endpoint, UdpPacket packet)
         {
-            RaiseData(packet.Payload, packet.RemoteEndPoint != null ? packet.RemoteEndPoint.ToString() : null);
+            EventHandler<DatagramReceivedEventArgs> handler = DatagramReceived;
+            if (handler == null) return;
+
+            try
+            {
+                handler(this, new DatagramReceivedEventArgs(packet.Payload, packet.RemoteEndPoint));
+            }
+            catch (Exception ex)
+            {
+                RaiseError(ex);
+            }
         }
 
         /// <summary>端点关闭：把状态打回 Closed</summary>
@@ -230,7 +254,7 @@ namespace Jory.Communication
         /// <param name="error">套接字错误码</param>
         private void OnInnerSendFailed(UdpEndpoint endpoint, EndPoint remote, SocketError error)
         {
-            RaiseError(new SocketException((int)error));
+            RaiseError(new System.Net.Sockets.SocketException((int)error));
         }
 
         /// <summary>接收失败或被截断：统一上报为 SocketException，单次失败不影响后续接收</summary>
@@ -239,7 +263,7 @@ namespace Jory.Communication
         /// <param name="error">套接字错误码</param>
         private void OnInnerReceiveFailed(UdpEndpoint endpoint, EndPoint remote, SocketError error)
         {
-            RaiseError(new SocketException((int)error));
+            RaiseError(new System.Net.Sockets.SocketException((int)error));
         }
 
         /// <summary>端点异常转发到 ErrorOccurred</summary>
