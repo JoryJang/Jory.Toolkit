@@ -1,7 +1,7 @@
 # Jory.IOC 依赖注入容器 — 使用说明
 
 > 一个轻量级、基于特性（Attribute）驱动的 .NET 依赖注入（IOC/DI）容器。
-> 命名空间：`Jory.IOC` ｜ 目标框架：.NET Framework 4.5+ ｜ 线程安全
+> 命名空间：`Jory.IOC` ｜ 目标框架：.NET Framework 4.5+（需 VS2017+ 编译器）｜ 线程安全
 
 ---
 
@@ -29,11 +29,11 @@
 - **两种生命周期**：`Singleton`（容器内唯一）/ `Transient`（每次新建）
 - **三级注入**：构造函数、属性、方法（用 `[DependencyInject]` 标记）
 - **Key 命名注册**：同一接口注册多个实现，按 Key 区分
-- **开放泛型**：注册 `IRepository<>`，解析 `IRepository<User>` 自动还原
-- **自定义工厂**：`Func<IResolver, object>` 完全掌控实例化
+- **开放泛型**：注册 `IRepository<>`，解析 `IRepository<User>` 自动还原；单例下每个闭合类型各缓存一个实例
+- **自定义工厂**：`Func<IResolver, object>` 完全掌控实例化（工厂实例同样触发回调并纳入释放跟踪）
 - **循环依赖检测**：自动抛出带完整类型链的异常
-- **反射缓存**：构造函数选择 / 注入属性 / 注入方法只反射一次
-- **IDisposable 自动回收**：容器释放时统一 Dispose 其创建的实例
+- **反射缓存**：构造函数选择 / 注入属性 / 注入方法 / 特性与参数信息只反射一次
+- **IDisposable 自动回收**：容器释放时按创建倒序统一 Dispose 其创建的实例
 - **兼容 IServiceProvider**：可接入任何 `GetService(Type)` 的框架代码
 
 ---
@@ -140,6 +140,9 @@ container.RegisterTransient(typeof(IRepository<>), typeof(Repository<>));
 
 // 解析时自动套用类型参数
 var userRepo = container.Resolve<IRepository<User>>();
+
+// 开放泛型单例：每个闭合类型各一个单例（详见 5.6）
+container.RegisterSingleton(typeof(IRepository<>), typeof(Repository<>));
 ```
 
 #### 移除注册 `Unregister`
@@ -308,6 +311,253 @@ container.Release(r1);   // 显式释放（从跟踪集合移除并 Dispose）
 container.Dispose();     // 释放所有仍被跟踪的实例
 ```
 
+### 5.6 开放泛型单例：每个闭合类型各一个单例
+
+```csharp
+public interface IRepository<T> { /* ... */ }
+public class Repository<T> : IRepository<T> { /* ... */ }
+
+// 开放泛型也可以注册为单例
+container.RegisterSingleton(typeof(IRepository<>), typeof(Repository<>));
+
+var userRepo1 = container.Resolve<IRepository<User>>();
+var userRepo2 = container.Resolve<IRepository<User>>();
+var orderRepo = container.Resolve<IRepository<Order>>();
+
+// userRepo1 与 userRepo2 是同一个实例（同一闭合类型共享单例）
+// orderRepo 与 userRepo1 是不同实例（不同闭合类型互不串用）
+```
+
+> 单例缓存按“请求的闭合类型”区分：`IRepository<User>` 与 `IRepository<Order>` 各自缓存一个单例。
+> 直接注册具体闭合泛型（如 `RegisterSingleton(typeof(IRepository<User>), typeof(Repository<User>))`）同样支持，
+> `IsRegistered` / `TryResolve` / `GetService` 都能正确查到。
+
+### 5.7 参数级 `[DependencyInject]`：精确指定注入哪个实现
+
+同一接口注册了多个实现时，可在**构造函数/方法参数**上直接标记要注入哪一个：
+
+```csharp
+container
+    .RegisterSingleton<ILog, ConsoleLog>()        // 默认实现
+    .RegisterSingleton<ILog, FileLog>("file");    // 命名实现
+
+public class ReportService
+{
+    private readonly ILog _audit;
+
+    // 参数级 Key：注入 "file" 实现，而不是默认的 ConsoleLog
+    public ReportService([DependencyInject("file")] ILog audit)
+    {
+        _audit = audit;
+    }
+}
+```
+
+还可以指定**服务类型**（不按参数声明类型解析）：
+
+```csharp
+public interface IPlugin { }
+public class ConcretePlugin : IPlugin { }
+
+container.RegisterSingleton<ConcretePlugin>();    // 自映射注册
+
+public class PluginHost
+{
+    // 按 typeof(ConcretePlugin) 解析，而非参数声明的 IPlugin
+    public PluginHost([DependencyInject(typeof(ConcretePlugin))] IPlugin plugin) { }
+}
+
+// 类型 + Key 组合
+public class Other
+{
+    public Other([DependencyInject(typeof(ILog), "file")] ILog log) { }
+}
+```
+
+### 5.8 `[DependencyType]` 限定注入范围
+
+明确告诉容器只做哪些注入，跳过不必要的属性/方法扫描：
+
+```csharp
+[DependencyType(DependencyType.Constructor)]    // 只做构造注入
+public class FastService : IService
+{
+    private readonly ILog _log;
+    public FastService(ILog log) { _log = log; }
+
+    [DependencyInject]
+    public ILog ExtraLog { get; set; }          // 不会被注入（属性注入已禁用）
+
+    public void Run() { _log.Write("run"); }
+}
+
+// 组合：构造 + 属性，不做方法注入
+[DependencyType(DependencyType.Constructor | DependencyType.Property)]
+public class MixedService { /* ... */ }
+```
+
+> ⚠️ 禁用构造注入（如 `[DependencyType(DependencyType.Property)]`）时，类**必须有公共无参构造函数**，
+> 否则容器会抛出带类型名的 `InvalidOperationException` 明确提示。
+
+### 5.9 值类型参数与默认值
+
+`int`、`decimal`、`enum`、`Guid`、`DateTime`、`TimeSpan` 等简单类型**不会**被当作服务解析：
+有参数默认值取默认值，没有则取 `default(T)`（不会向值类型参数传 null）：
+
+```csharp
+public enum LogLevel { Info, Warn, Error }
+
+public class RetryPolicy
+{
+    public int MaxRetry { get; }
+    public decimal TimeoutSeconds { get; }
+    public LogLevel Level { get; }
+
+    public RetryPolicy(int maxRetry = 3, decimal timeoutSeconds = 1.5m, LogLevel level = LogLevel.Info)
+    {
+        MaxRetry = maxRetry;
+        TimeoutSeconds = timeoutSeconds;
+        Level = level;
+    }
+}
+
+// 无需任何注册，直接创建：得到 3 / 1.5 / Info
+var policy = container.ResolveWithoutRoot<RetryPolicy>();
+
+// 无默认值的值类型参数取 default(T)：
+public class WithGuid
+{
+    public Guid Id { get; }
+    public WithGuid(Guid id) { Id = id; }       // 解析后 Id == Guid.Empty
+}
+```
+
+### 5.10 `ResolveWithoutRoot`：创建未注册的 Form / UserControl / ViewModel
+
+根类型本身不必注册，只要它的成员依赖已注册即可（完整支持构造/属性/方法三级注入 + 循环检测）：
+
+```csharp
+container.RegisterSingleton<ILog, ConsoleLog>();
+container.RegisterSingleton<IConfigService, ConfigService>();
+
+// SettingsForm 未注册，但其构造函数依赖已注册
+public class SettingsForm : Form
+{
+    public SettingsForm(ILog log, IConfigService config) { /* ... */ }
+}
+
+var form = container.ResolveWithoutRoot<SettingsForm>();
+form.ShowDialog();
+```
+
+### 5.11 WPF 组合根完整示例
+
+```csharp
+// App.xaml.cs
+public partial class App : Application
+{
+    private Container _container;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+
+        _container = new Container();
+        _container
+            .RegisterSingleton<ILog, FileLog>()
+            .RegisterSingleton<IDialogService, DialogService>()
+            .RegisterSingleton<MainWindowViewModel>()
+            .RegisterSingleton<MainWindow>();
+
+        _container.Resolve<MainWindow>().Show();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _container.Dispose();   // 按创建倒序释放被跟踪的单例
+        base.OnExit(e);
+    }
+}
+
+// View 的构造函数注入 ViewModel
+public partial class MainWindow : Window
+{
+    public MainWindow(MainWindowViewModel vm)
+    {
+        InitializeComponent();
+        DataContext = vm;
+    }
+}
+
+// ViewModel 的构造函数注入服务
+public class MainWindowViewModel
+{
+    private readonly ILog _log;
+    private readonly IDialogService _dialogs;
+
+    public MainWindowViewModel(ILog log, IDialogService dialogs)
+    {
+        _log = log;
+        _dialogs = dialogs;
+    }
+}
+```
+
+### 5.12 单元测试替身与运行时覆盖注册
+
+**测试替身**：测试里把真实实现换成 Fake/Stub，业务代码零改动：
+
+```csharp
+public class FakeLog : ILog
+{
+    public List<string> Messages = new List<string>();
+    public void Write(string msg) { Messages.Add(msg); }
+}
+
+var container = new Container();
+container.RegisterSingleton<ILog, FakeLog>();     // 测试替身
+container.RegisterTransient<OrderService>();
+
+var svc = container.Resolve<OrderService>();
+svc.PlaceOrder();
+// 断言 FakeLog.Messages ...
+```
+
+**运行时覆盖**：同一服务类型重复注册，后者覆盖前者（可用于配置切换后热替换实现）：
+
+```csharp
+container.RegisterSingleton<ILog, ConsoleLog>();
+// ... 用户在设置里切换了日志方式 ...
+container.RegisterSingleton<ILog, FileLog>();     // 覆盖，之后的解析拿到 FileLog
+
+var log = container.Resolve<ILog>();              // FileLog 实例
+```
+
+> 注意：覆盖/反注册时，旧单例只是从释放跟踪集合中摘除，容器**不会**主动 Dispose 它；
+> 若旧实例仍被其它对象持有可继续使用，需要回收时由调用方自行处理。
+
+### 5.13 接入 `IServiceProvider` 与检视容器
+
+**标准接口集成**：任何依赖 `IServiceProvider` 的框架代码可直接使用容器：
+
+```csharp
+IServiceProvider sp = container;
+object log = sp.GetService(typeof(ILog));     // 已注册返回实例；未注册返回 null（不抛异常）
+```
+
+**调试检视**：列出当前所有注册，排查“注册了什么、什么生命周期”：
+
+```csharp
+foreach (DependencyDescriptor d in container.GetDescriptors())
+{
+    Console.WriteLine(string.Format("{0} -> {1} [{2}]",
+        d.FromType.Name, d.ToType.Name, d.Lifetime));
+}
+// 输出示例：
+// ILog -> FileLog [Singleton]
+// IService -> MyService [Transient]
+```
+
 ---
 
 ## 6. 生命周期与释放说明（重要）
@@ -344,7 +594,10 @@ using (var container = new Container())
 }  // 离开 using 自动 Dispose：释放所有由容器创建且被跟踪的 IDisposable 实例
 ```
 
-注意：用户通过 `RegisterSingleton(instance)` 显式传入的实例**不**由容器释放（由用户管理其生命周期）。
+注意：
+- 释放顺序为**创建的倒序**（后创建的先释放），尽量让依赖方先于被依赖方回收。
+- 用户通过 `RegisterSingleton(instance)` 显式传入的实例**不**由容器释放（由用户管理其生命周期）。
+- 容器释放后再调用 `Register` / `Resolve` 会抛 `ObjectDisposedException`。
 
 ---
 
@@ -357,8 +610,10 @@ using (var container = new Container())
 | **程序集批量扫描** | 暂未提供 `RegisterAssemblyTypes(...)` 自动扫描注册 |
 | **循环依赖** | 检测到即抛 `InvalidOperationException`（含完整类型链 A -> B -> A），需在设计上避免构造期相互依赖 |
 | **Scoped 生命周期** | 不支持（仅 Singleton / Transient） |
-| **基础类型注入** | `int`/`double`/`bool`/`string` 等不作为依赖注入，取参数默认值或 `null` |
-| **构造函数选择** | 优先选 `[DependencyInject]` 标记的；否则选参数最多的公共构造函数 |
+| **简单类型注入** | `int`/`bool`/`string`/`enum`/`decimal`/`DateTime`/`Guid`/`TimeSpan` 等不作为依赖解析：取参数默认值，无默认值的值类型取 `default(T)`，引用类型取 `null` |
+| **构造函数选择** | 优先选 `[DependencyInject]` 标记的；否则选参数最多的公共构造函数；禁用构造注入时要求公共无参构造函数 |
+| **工厂与死锁** | 单例工厂在锁内执行：工厂委托中避免交叉解析其它可能形成环的单例（两个线程互等对方锁会死锁） |
+| **开放泛型 + 工厂** | 工厂委托无法感知闭合类型参数，开放泛型注册建议用类型映射而非工厂 |
 
 ---
 
@@ -389,6 +644,25 @@ using (var container = new Container())
 - 所有原有 public 方法签名保持不变
 - `new Container()` 默认行为：仅瞬态跟踪策略由“跟踪”改为“不跟踪”（修复泄漏），如需旧行为用 `new Container(true)`
 - 原有 `IOC代码解读.md` 保留，作为实现层面的深度解读参考
+
+### 8.4 第二轮修复与优化
+
+| # | 问题 | 修复 |
+|---|------|------|
+| 1 | **开放泛型单例串实例（严重）**：注册 `IRepository<>` 单例后，解析 `IRepository<User>` 再解析 `IRepository<Order>`，后者拿到前者的缓存实例，抛 `InvalidCastException` | 单例缓存按“请求的闭合类型”区分，每个闭合类型各一个单例（见 5.6） |
+| 2 | **带 Key 的 `TryResolve` 丢 Key**：只注册了命名 Key 时 `TryResolve(type, key)` 错误返回 null | 检查改为 `IsRegistered(fromType, key)` |
+| 3 | **`IsRegistered` 与 `Resolve` 泛型查找不一致**：直接注册闭合泛型时 `Resolve` 成功但 `IsRegistered`/`GetService`/`TryResolve` 查不到 | `IsRegistered` 改为与 `Resolve` 一致的两段查找（先开放定义键，再原始类型键） |
+| 4 | **注册键拼接碰撞**：`IFoo` + Key `"Bar"` 与 `IFooBar` 默认键生成同一个键，互相覆盖 | 键统一走 `BuildKey`，命名 Key 用 NUL 字符分隔；null/空 Key 均视为默认键 |
+| 5 | **值类型参数处理不完善**：`enum`/`decimal`/`DateTime`/`Guid` 不是 `IsPrimitive`，被当服务解析后抛“尚未注册”；无默认值的值类型参数被传 null 导致隐晦的实例化失败 | 新增 `IsSimpleType` 统一判断；无默认值的值类型给 `default(T)` |
+| 6 | **双检锁不规范**：锁外读 `ToInstance` 无内存屏障；`lock(descriptor)` 锁公开对象；工厂单例不被释放跟踪、不触发 `OnResolved` | 私有 `SyncRoot` 锁 + `ConcurrentDictionary` 缓存（读取自带屏障）；工厂实例纳入跟踪与回调 |
+| 7 | **`AddOrUpdate` 更新委托带副作用**：竞争时可能多次执行 `UntrackDisposable` | 改为 `TryAdd/TryUpdate` 循环，副作用只在替换成功后执行一次 |
+| 8 | **反射缓存不彻底**：每次解析仍重复 `GetCustomAttribute` / `GetParameters` | 特性、参数规格（含默认值）、注入范围标志全部预计算进缓存 |
+| 9 | **`ToInstance` 公开可写**：外部可篡改单例缓存 | setter 收为 private；该属性现仅表示用户显式注册的实例，容器创建的单例存于内部缓存 |
+| 10 | **禁用构造注入时报错隐晦**：无无参构造时抛 `MissingMethodException` | 选构造时即校验，抛带类型名的 `InvalidOperationException` |
+| 11 | **Dispose 释放顺序随机** | 按登记序号倒序释放（后创建的先释放） |
+
+> 兼容性提示：`DependencyDescriptor.ToInstance` 的公开 setter 已移除（改为 private）。
+> 若有代码在容器解析后读取 `ToInstance` 期望拿到容器创建的单例，请改用 `Resolve` 获取实例。
 
 ---
 

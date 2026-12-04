@@ -13,8 +13,8 @@ namespace Jory.IOC
     /// 实现 IContainer（= IResolver + IRegistrator），并额外实现 IDisposable 以释放其创建的可释放实例。
     /// </summary>
     /// <remarks>
-    /// 目标框架：.NET Framework 4.5。为保证在 C# 5 编译器下亦可编译，本文件刻意不使用
-    /// nameof 与字符串插值（“$” 语法），统一改用字符串字面量与 string.Format。
+    /// 目标框架：.NET Framework 4.5。代码使用了 out _、is 模式匹配、只读自动属性等 C# 6/7 语法，
+    /// 需 VS2017 及以上（Roslyn）编译器；这些语法不依赖新运行时，在 .NET 4.5 上可正常运行。
     /// </remarks>
     public sealed class Container : IContainer, IDisposable
     {
@@ -36,11 +36,14 @@ namespace Jory.IOC
 
         /// <summary>
         /// 容器自身创建、且实现了 IDisposable 的实例集合，便于在容器释放时统一回收。
+        /// 键 = 实例，值 = 登记序号（Dispose 时按序号倒序释放，后创建的先释放，尽量让依赖方先于被依赖方回收）。
         /// 注意：用户通过 RegisterSingleton(instance) 显式传入的实例不在此列（由用户自行管理）。
-        /// 用 ConcurrentDictionary 而非 ConcurrentBag，是因为后者在 4.5 没有 Clear() 方法，无法在 Dispose 时清空。
         /// </summary>
-        private readonly ConcurrentDictionary<IDisposable, byte> m_disposables
-            = new ConcurrentDictionary<IDisposable, byte>();
+        private readonly ConcurrentDictionary<IDisposable, long> m_disposables
+            = new ConcurrentDictionary<IDisposable, long>();
+
+        /// <summary>释放跟踪登记序号计数器（Interlocked 递增）。</summary>
+        private long m_trackSequence;
 
         /// <summary>
         /// 每个线程独立的“正在解析的类型栈”，用于检测循环依赖，避免无限递归。
@@ -141,15 +144,27 @@ namespace Jory.IOC
                 throw new ArgumentNullException("fromType");
             }
 
-            // 对闭合泛型，统一转换为开放泛型定义再匹配（与 Register / Resolve 保持一致），
-            // 这样既能查到“注册开放泛型定义”，也能查到“注册具体闭合泛型”。
-            if (fromType.IsGenericType && !fromType.IsGenericTypeDefinition)
+            // 与 ResolveInternal 保持一致的两段查找：先查开放泛型定义键，再查原始类型键，
+            // 这样“注册开放泛型定义”与“注册具体闭合泛型”都能被查到。
+            if (fromType.IsGenericType)
             {
-                fromType = fromType.GetGenericTypeDefinition();
+                Type openType = fromType.GetGenericTypeDefinition();
+                if (m_registrations.ContainsKey(BuildKey(openType, key)))
+                {
+                    return true;
+                }
             }
 
-            string k = key == null ? fromType.FullName : string.Format("{0}{1}", fromType.FullName, key);
-            return m_registrations.ContainsKey(k);
+            return m_registrations.ContainsKey(BuildKey(fromType, key));
+        }
+
+        /// <summary>
+        /// 生成注册表键。null/空 Key 视为默认键；命名 Key 用 NUL 字符分隔，
+        /// 避免“类型名 + Key”直接拼接时与其它类型名碰撞（如 IFoo + "Bar" 与 IFooBar）。
+        /// </summary>
+        private static string BuildKey(Type type, string key)
+        {
+            return string.IsNullOrEmpty(key) ? type.FullName : type.FullName + (char)0 + key;
         }
 
         /// <inheritdoc/>
@@ -171,20 +186,31 @@ namespace Jory.IOC
                 throw new ArgumentException("descriptor.FromType 不能为 null。", "descriptor");
             }
 
-            string k = key == null
-                ? descriptor.FromType.FullName
-                : string.Format("{0}{1}", descriptor.FromType.FullName, key);
+            string k = BuildKey(descriptor.FromType, key);
 
-            // 重复注册后者覆盖（AddOrUpdate 的更新函数直接返回新值）。
-            // 覆盖前清理旧描述符持有的单例实例登记，避免旧实例残留在 m_disposables 中造成双重释放或泄漏。
-            m_registrations.AddOrUpdate(k, descriptor, (existingKey, existingValue) =>
+            // 重复注册后者覆盖。不用 AddOrUpdate：其更新委托在竞争时可能被多次调用，
+            // 不适合承载 UntrackDisposable 这类副作用。改用 TryAdd/TryUpdate 循环，
+            // 确保副作用只在替换真正成功后执行一次。
+            while (true)
             {
-                if (existingValue != descriptor)
+                DependencyDescriptor existing;
+                if (m_registrations.TryGetValue(k, out existing))
                 {
-                    UntrackDisposable(existingValue);
+                    if (m_registrations.TryUpdate(k, descriptor, existing))
+                    {
+                        if (!ReferenceEquals(existing, descriptor))
+                        {
+                            // 覆盖前清理旧描述符持有的单例实例登记，避免旧实例残留在 m_disposables 中。
+                            UntrackDisposable(existing);
+                        }
+                        return;
+                    }
                 }
-                return descriptor;
-            });
+                else if (m_registrations.TryAdd(k, descriptor))
+                {
+                    return;
+                }
+            }
         }
 
         /// <inheritdoc/>
@@ -202,9 +228,7 @@ namespace Jory.IOC
                 throw new ArgumentNullException("descriptor");
             }
 
-            string k = key == null
-                ? descriptor.FromType.FullName
-                : string.Format("{0}{1}", descriptor.FromType.FullName, key);
+            string k = BuildKey(descriptor.FromType, key);
             DependencyDescriptor old;
             if (m_registrations.TryRemove(k, out old))
             {
@@ -349,29 +373,26 @@ namespace Jory.IOC
         private object ResolveInternal(Type fromType, string key)
         {
             DependencyDescriptor descriptor;
-            string k;
 
             // —— 泛型分支：把闭合泛型转为开放泛型定义去注册表匹配 ——
             if (fromType.IsGenericType)
             {
                 Type openType = fromType.GetGenericTypeDefinition();
-                k = key == null ? openType.FullName : string.Format("{0}{1}", openType.FullName, key);
-                if (m_registrations.TryGetValue(k, out descriptor))
+                if (m_registrations.TryGetValue(BuildKey(openType, key), out descriptor))
                 {
                     return CreateOrGet(descriptor, fromType, key);
                 }
             }
 
             // —— 非泛型 / 泛型未命中分支 ——
-            k = key == null ? fromType.FullName : string.Format("{0}{1}", fromType.FullName, key);
-            if (m_registrations.TryGetValue(k, out descriptor))
+            if (m_registrations.TryGetValue(BuildKey(fromType, key), out descriptor))
             {
                 return CreateOrGet(descriptor, fromType, key);
             }
 
             // —— 未注册处理 ——
-            // 基础类型 / 字符串：返回 null（与 TryResolve 语义一致，便于“可选依赖”场景）。
-            if (fromType.IsPrimitive || fromType == typeof(string))
+            // 简单类型（基础类型/字符串/枚举/常用值类型）：返回 null（与 TryResolve 语义一致，便于“可选依赖”场景）。
+            if (IsSimpleType(fromType))
             {
                 return null;
             }
@@ -384,31 +405,46 @@ namespace Jory.IOC
 
         /// <summary>
         /// 根据描述符的生命周期返回实例：
-        /// 单例走缓存（线程安全双重检查锁，保证唯一实例，含工厂单例的缓存修复）；
+        /// 单例按“请求类型”缓存（开放泛型注册下每个闭合类型各一个单例），双重检查锁保证唯一；
         /// 瞬态每次新建；若设置了工厂委托则优先调用工厂（单例下工厂结果会被缓存）。
+        /// 注意：工厂在锁内执行，工厂委托中应避免交叉解析其它可能形成环的单例（跨线程死锁风险）。
         /// </summary>
         private object CreateOrGet(DependencyDescriptor descriptor, Type requestedType, string key)
         {
-            // —— 单例：双重检查锁保证唯一实例 ——
+            // —— 单例 ——
             if (descriptor.Lifetime == Lifetime.Singleton)
             {
+                // 用户显式注册的实例直接返回（不参与容器创建与释放跟踪）。
                 if (descriptor.ToInstance != null)
                 {
                     return descriptor.ToInstance;
                 }
 
-                lock (descriptor)
+                // 缓存键为请求类型：开放泛型注册（IRepo<> -> Repo<>）时，
+                // IRepo<int> 与 IRepo<string> 各自缓存一个单例，互不串用。
+                // ConcurrentDictionary 读取自带内存屏障，锁外读取安全。
+                object cached;
+                if (descriptor.TryGetCachedInstance(requestedType, out cached))
                 {
-                    if (descriptor.ToInstance != null)
+                    return cached;
+                }
+
+                lock (descriptor.SyncRoot)
+                {
+                    if (descriptor.TryGetCachedInstance(requestedType, out cached))
                     {
-                        return descriptor.ToInstance;
+                        return cached;
                     }
 
                     object instance;
                     if (descriptor.ImplementationFactory != null)
                     {
-                        // 工厂单例：原实现每次都调用工厂导致“单例不单”，这里缓存结果修复该问题。
                         instance = descriptor.ImplementationFactory.Invoke(this);
+                        if (descriptor.OnResolved != null)
+                        {
+                            descriptor.OnResolved.Invoke(instance);
+                        }
+                        TrackIfDisposable(instance, true);
                     }
                     else
                     {
@@ -422,14 +458,21 @@ namespace Jory.IOC
                         instance = Create(descriptor, toType);
                     }
 
-                    return descriptor.ToInstance = instance;
+                    descriptor.CacheInstance(requestedType, instance);
+                    return instance;
                 }
             }
 
             // —— 瞬态：工厂优先，否则每次新建 ——
             if (descriptor.ImplementationFactory != null)
             {
-                return descriptor.ImplementationFactory.Invoke(this);
+                object instance = descriptor.ImplementationFactory.Invoke(this);
+                if (descriptor.OnResolved != null)
+                {
+                    descriptor.OnResolved.Invoke(instance);
+                }
+                TrackIfDisposable(instance, m_trackTransients);
+                return instance;
             }
 
             Type transientToType = descriptor.ToType;
@@ -475,30 +518,21 @@ namespace Jory.IOC
         /// <summary>
         /// 按注入信息实例化类型并完成“构造 / 属性 / 方法”三级注入。
         /// 该方法被 Create（已注册类型）与 ResolveWithoutRoot（未注册根类型）共用，保证注入逻辑一致且共享反射缓存。
+        /// 注入范围（Do* 标志）、特性与参数信息均已缓存在 InjectionInfo 中，此处不再做反射查询。
         /// </summary>
         /// <param name="info">类型的注入信息（来自缓存）。</param>
         /// <param name="toType">要实例化的类型。</param>
         /// <returns>实例化并注入完成后的实例。</returns>
         private object InstantiateAndInject(InjectionInfo info, Type toType)
         {
-            // 根据类上的 [DependencyType] 决定启用哪些注入方式；无特性则三种都进行。
-            DependencyTypeAttribute typeAttr = info.DependencyTypeAttribute;
-            bool doCtor = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Constructor);
-            bool doProp = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Property);
-            bool doMethod = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Method);
-
             // —— 1) 构造函数注入 ——
             object[] ctorArgs = null;
-            if (doCtor)
+            if (info.DoConstructor && info.CtorParameters.Length > 0)
             {
-                ParameterInfo[] parameters = info.Ctor.GetParameters();
-                if (parameters.Length > 0)
+                ctorArgs = new object[info.CtorParameters.Length];
+                for (int i = 0; i < info.CtorParameters.Length; i++)
                 {
-                    ctorArgs = new object[parameters.Length];
-                    for (int i = 0; i < parameters.Length; i++)
-                    {
-                        ctorArgs[i] = ResolveParameter(parameters[i]);
-                    }
+                    ctorArgs[i] = ResolveParameter(info.CtorParameters[i]);
                 }
             }
 
@@ -506,32 +540,23 @@ namespace Jory.IOC
                 ? Activator.CreateInstance(toType)
                 : Activator.CreateInstance(toType, ctorArgs);
 
-            // —— 2) 属性注入 ——
-            if (doProp)
+            // —— 2) 属性注入（未启用时数组为空）——
+            foreach (PropertyInjection prop in info.InjectProperties)
             {
-                foreach (PropertyInfo prop in info.InjectProperties)
-                {
-                    // 缓存已保证属性带 [DependencyInject]，直接取特性并解析。
-                    DependencyInjectAttribute attr = prop.GetCustomAttribute<DependencyInjectAttribute>();
-                    object value = ResolveMember(prop.PropertyType, attr);
-                    prop.SetValue(instance, value);
-                }
+                object value = ResolveMember(prop.Property.PropertyType, prop.Attribute);
+                prop.Property.SetValue(instance, value);
             }
 
-            // —— 3) 方法注入 ——
-            if (doMethod)
+            // —— 3) 方法注入（未启用时数组为空）——
+            foreach (MethodInjection method in info.InjectMethods)
             {
-                foreach (MethodInfo method in info.InjectMethods)
+                object[] args = new object[method.Parameters.Length];
+                for (int i = 0; i < method.Parameters.Length; i++)
                 {
-                    ParameterInfo[] parameters = method.GetParameters();
-                    object[] args = new object[parameters.Length];
-                    for (int i = 0; i < parameters.Length; i++)
-                    {
-                        args[i] = ResolveParameter(parameters[i]);
-                    }
-
-                    method.Invoke(instance, args);
+                    args[i] = ResolveParameter(method.Parameters[i]);
                 }
+
+                method.Method.Invoke(instance, args);
             }
 
             return instance;
@@ -539,17 +564,22 @@ namespace Jory.IOC
 
         /// <summary>
         /// 解析单个构造函数/方法参数的依赖：
-        /// 基础类型 / 字符串给默认值（或参数默认值）；否则按 [DependencyInject] 指定的 Type/Key 或参数声明类型解析。
+        /// 简单类型给参数默认值（无默认值的值类型给 default 值，避免向值类型参数传 null）；
+        /// 否则按 [DependencyInject] 指定的 Type/Key 或参数声明类型解析。
         /// </summary>
-        private object ResolveParameter(ParameterInfo parameter)
+        private object ResolveParameter(ParameterSpec spec)
         {
-            Type pType = parameter.ParameterType;
-            if (pType.IsPrimitive || pType == typeof(string))
+            Type pType = spec.ParameterType;
+            if (IsSimpleType(pType))
             {
-                return parameter.HasDefaultValue ? parameter.DefaultValue : null;
+                if (spec.HasDefaultValue)
+                {
+                    return spec.DefaultValue;
+                }
+                return pType.IsValueType ? Activator.CreateInstance(pType) : null;
             }
 
-            DependencyInjectAttribute attr = parameter.GetCustomAttribute<DependencyInjectAttribute>();
+            DependencyInjectAttribute attr = spec.Attribute;
             Type resolveType = (attr != null && attr.Type != null) ? attr.Type : pType;
             string resolveKey = attr != null ? attr.Key : null;
             return ResolveCore(resolveType, resolveKey);
@@ -557,12 +587,13 @@ namespace Jory.IOC
 
         /// <summary>
         /// 解析属性/方法成员的依赖（与参数解析类似；成员本身已通过 [DependencyInject] 过滤）。
+        /// 简单类型成员给 default 值（值类型不能赋 null）。
         /// </summary>
         private object ResolveMember(Type memberType, DependencyInjectAttribute attr)
         {
-            if (memberType.IsPrimitive || memberType == typeof(string))
+            if (IsSimpleType(memberType))
             {
-                return null;
+                return memberType.IsValueType ? Activator.CreateInstance(memberType) : null;
             }
 
             Type resolveType = (attr != null && attr.Type != null) ? attr.Type : memberType;
@@ -571,65 +602,127 @@ namespace Jory.IOC
         }
 
         /// <summary>
+        /// 判断是否为“不应作为服务解析”的简单类型：
+        /// 基础类型、枚举、字符串及常用 BCL 值类型（decimal/DateTime/Guid 等不是 IsPrimitive）。
+        /// </summary>
+        internal static bool IsSimpleType(Type type)
+        {
+            return type.IsPrimitive || type.IsEnum || type == typeof(string)
+                || type == typeof(decimal) || type == typeof(DateTime)
+                || type == typeof(DateTimeOffset) || type == typeof(TimeSpan)
+                || type == typeof(Guid);
+        }
+
+        /// <summary>
         /// 计算并缓存某个实现类型的注入信息（仅做一次昂贵反射）。
-        /// 包括：选中的构造函数、需注入的属性、需注入的方法、类上的 [DependencyType]。
+        /// 包括：注入范围标志、选中的构造函数及其参数规格、需注入的属性/方法及其特性。
         /// </summary>
         private InjectionInfo ComputeInjectionInfo(Type toType)
         {
-            // 1) 选择构造函数：优先带 [DependencyInject] 的；否则取参数最多的公共构造函数。
-            ConstructorInfo ctor = toType.GetConstructors()
-                .FirstOrDefault(c => c.IsDefined(typeof(DependencyInjectAttribute), true));
-            if (ctor == null)
-            {
-                ConstructorInfo[] ctors = toType.GetConstructors();
-                if (ctors.Length == 0)
-                {
-                    throw new InvalidOperationException(string.Format(
-                        "类型 {0} 没有可访问的公共构造函数，无法实例化。", toType.FullName));
-                }
-
-                ctor = ctors.OrderByDescending(c => c.GetParameters().Length).First();
-            }
-
-            // 2) 收集带 [DependencyInject] 的可写属性。
-            PropertyInfo[] props = toType.GetProperties()
-                .Where(p => p.IsDefined(typeof(DependencyInjectAttribute), true) && p.CanWrite)
-                .ToArray();
-
-            // 3) 收集带 [DependencyInject] 的方法（含公共/非公共、实例/静态）。
-            MethodInfo[] methods = toType.GetMethods(
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)
-                .Where(m => m.IsDefined(typeof(DependencyInjectAttribute), true))
-                .ToArray();
-
-            // 4) 读取类上的 [DependencyType]（限定注入范围）。
+            // 1) 读取类上的 [DependencyType]，确定注入范围；无特性则三种都进行。
             DependencyTypeAttribute typeAttr = toType.IsDefined(typeof(DependencyTypeAttribute), true)
                 ? toType.GetCustomAttribute<DependencyTypeAttribute>()
                 : null;
+            bool doCtor = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Constructor);
+            bool doProp = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Property);
+            bool doMethod = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Method);
+
+            // 2) 选择构造函数。
+            ConstructorInfo[] ctors = toType.GetConstructors();
+            ConstructorInfo ctor;
+            if (doCtor)
+            {
+                // 优先带 [DependencyInject] 的；否则取参数最多的公共构造函数。
+                ctor = ctors.FirstOrDefault(c => c.IsDefined(typeof(DependencyInjectAttribute), true));
+                if (ctor == null)
+                {
+                    if (ctors.Length == 0)
+                    {
+                        throw new InvalidOperationException(string.Format(
+                            "类型 {0} 没有可访问的公共构造函数，无法实例化。", toType.FullName));
+                    }
+
+                    ctor = ctors.OrderByDescending(c => c.GetParameters().Length).First();
+                }
+            }
+            else
+            {
+                // 禁用构造注入时必须有公共无参构造函数，否则给出明确错误（而非隐晦的 MissingMethodException）。
+                ctor = ctors.FirstOrDefault(c => c.GetParameters().Length == 0);
+                if (ctor == null)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "类型 {0} 通过 [DependencyType] 禁用了构造函数注入，但没有公共无参构造函数可供实例化。", toType.FullName));
+                }
+            }
+
+            // 3) 收集带 [DependencyInject] 的可写属性（连同特性一起缓存）。
+            PropertyInjection[] props = doProp
+                ? toType.GetProperties()
+                    .Where(p => p.IsDefined(typeof(DependencyInjectAttribute), true) && p.CanWrite)
+                    .Select(p => new PropertyInjection
+                    {
+                        Property = p,
+                        Attribute = p.GetCustomAttribute<DependencyInjectAttribute>()
+                    })
+                    .ToArray()
+                : new PropertyInjection[0];
+
+            // 4) 收集带 [DependencyInject] 的方法（含公共/非公共、实例/静态，连同参数规格一起缓存）。
+            MethodInjection[] methods = doMethod
+                ? toType.GetMethods(
+                        BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)
+                    .Where(m => m.IsDefined(typeof(DependencyInjectAttribute), true))
+                    .Select(m => new MethodInjection
+                    {
+                        Method = m,
+                        Parameters = BuildParameterSpecs(m.GetParameters())
+                    })
+                    .ToArray()
+                : new MethodInjection[0];
 
             return new InjectionInfo
             {
+                DoConstructor = doCtor,
                 Ctor = ctor,
+                CtorParameters = doCtor ? BuildParameterSpecs(ctor.GetParameters()) : new ParameterSpec[0],
                 InjectProperties = props,
-                InjectMethods = methods,
-                DependencyTypeAttribute = typeAttr
+                InjectMethods = methods
             };
+        }
+
+        /// <summary>把反射参数信息转换为缓存友好的参数规格（特性/默认值只查一次）。</summary>
+        private static ParameterSpec[] BuildParameterSpecs(ParameterInfo[] parameters)
+        {
+            ParameterSpec[] specs = new ParameterSpec[parameters.Length];
+            for (int i = 0; i < parameters.Length; i++)
+            {
+                ParameterInfo p = parameters[i];
+                specs[i] = new ParameterSpec
+                {
+                    ParameterType = p.ParameterType,
+                    Attribute = p.GetCustomAttribute<DependencyInjectAttribute>(),
+                    HasDefaultValue = p.HasDefaultValue,
+                    DefaultValue = p.HasDefaultValue ? p.DefaultValue : null
+                };
+            }
+            return specs;
         }
 
         #endregion
 
         #region 释放管理辅助
 
-        /// <summary>若实例实现了 IDisposable 且满足跟踪条件，则登记到待释放集合。</summary>
+        /// <summary>若实例实现了 IDisposable 且满足跟踪条件，则登记到待释放集合（附登记序号）。</summary>
         private void TrackIfDisposable(object instance, bool track)
         {
             if (track && instance is IDisposable d)
             {
-                m_disposables.TryAdd(d, 0);
+                m_disposables.TryAdd(d, Interlocked.Increment(ref m_trackSequence));
             }
         }
 
-        /// <summary>把描述符持有的单例实例从待释放集合中摘除（不主动 Dispose，交由调用方/GC 处理）。</summary>
+        /// <summary>把描述符持有的单例实例（含按闭合类型缓存的）从待释放集合中摘除（不主动 Dispose，交由调用方/GC 处理）。</summary>
         private void UntrackDisposable(DependencyDescriptor descriptor)
         {
             if (descriptor == null)
@@ -637,10 +730,17 @@ namespace Jory.IOC
                 return;
             }
 
-            object inst = descriptor.ToInstance;
-            if (inst is IDisposable d)
+            if (descriptor.ToInstance is IDisposable d)
             {
                 m_disposables.TryRemove(d, out _);
+            }
+
+            foreach (object cached in descriptor.GetCachedInstances())
+            {
+                if (cached is IDisposable cd)
+                {
+                    m_disposables.TryRemove(cd, out _);
+                }
             }
         }
 
@@ -669,7 +769,8 @@ namespace Jory.IOC
                 return;
             }
 
-            foreach (IDisposable d in m_disposables.Keys)
+            // 按登记序号倒序释放：后创建的先释放，尽量让依赖方先于被依赖方回收。
+            foreach (IDisposable d in m_disposables.OrderByDescending(p => p.Value).Select(p => p.Key))
             {
                 try
                 {
@@ -695,21 +796,47 @@ namespace Jory.IOC
         #region 内部类型
 
         /// <summary>
-        /// 某个实现类型的注入信息缓存（避免重复反射）。
+        /// 某个实现类型的注入信息缓存（避免重复反射：特性、参数、默认值均只查一次）。
         /// </summary>
         private class InjectionInfo
         {
-            /// <summary>选中的构造函数（带 [DependencyInject] 或参数最多者）。</summary>
+            /// <summary>是否启用构造函数注入（由 [DependencyType] 决定）。</summary>
+            public bool DoConstructor;
+
+            /// <summary>选中的构造函数（带 [DependencyInject] 或参数最多者；禁用构造注入时为无参构造）。</summary>
             public ConstructorInfo Ctor;
 
-            /// <summary>需要注入的属性（带 [DependencyInject] 且可写）。</summary>
-            public PropertyInfo[] InjectProperties;
+            /// <summary>构造函数参数规格（禁用构造注入时为空数组）。</summary>
+            public ParameterSpec[] CtorParameters;
 
-            /// <summary>需要注入的方法（带 [DependencyInject]）。</summary>
-            public MethodInfo[] InjectMethods;
+            /// <summary>需要注入的属性（带 [DependencyInject] 且可写；禁用属性注入时为空数组）。</summary>
+            public PropertyInjection[] InjectProperties;
 
-            /// <summary>类上的 [DependencyType]（可能为 null，表示三种注入都进行）。</summary>
-            public DependencyTypeAttribute DependencyTypeAttribute;
+            /// <summary>需要注入的方法（带 [DependencyInject]；禁用方法注入时为空数组）。</summary>
+            public MethodInjection[] InjectMethods;
+        }
+
+        /// <summary>单个构造函数/方法参数的缓存规格。</summary>
+        private class ParameterSpec
+        {
+            public Type ParameterType;
+            public DependencyInjectAttribute Attribute;
+            public bool HasDefaultValue;
+            public object DefaultValue;
+        }
+
+        /// <summary>单个注入属性的缓存规格。</summary>
+        private class PropertyInjection
+        {
+            public PropertyInfo Property;
+            public DependencyInjectAttribute Attribute;
+        }
+
+        /// <summary>单个注入方法的缓存规格。</summary>
+        private class MethodInjection
+        {
+            public MethodInfo Method;
+            public ParameterSpec[] Parameters;
         }
 
         #endregion

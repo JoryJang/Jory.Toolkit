@@ -10,8 +10,7 @@ namespace Jory.IOC
     /// 可读的泛型/类型友好方法，并支持链式调用（注册方法返回 IRegistrator）。
     /// </summary>
     /// <remarks>
-    /// 目标框架：.NET Framework 4.5。为兼容 C# 5 编译器，本文件不使用 nameof 与字符串插值，
-    /// 统一使用字符串字面量（如 "instance"）与 string.Format。
+    /// 目标框架：.NET Framework 4.5，需 VS2017 及以上（Roslyn）编译器。
     /// </remarks>
     public static class ContainerExtension
     {
@@ -31,7 +30,6 @@ namespace Jory.IOC
         {
             if (instance == null)
             {
-                // C# 5 兼容：使用字符串字面量代替 nameof(instance)。
                 throw new ArgumentNullException("instance");
             }
 
@@ -364,27 +362,40 @@ namespace Jory.IOC
                 throw new ArgumentNullException("fromType");
             }
 
-            // 选择构造函数：优先带 [DependencyInject]；否则取参数最多的公共构造函数。
-            ConstructorInfo ctor = fromType.GetConstructors()
-                .FirstOrDefault(c => c.IsDefined(typeof(DependencyInjectAttribute), true));
-            if (ctor == null)
-            {
-                ConstructorInfo[] ctors = fromType.GetConstructors();
-                if (ctors.Length == 0)
-                {
-                    throw new InvalidOperationException(
-                        string.Format("类型 {0} 没有可访问的公共构造函数。", fromType.FullName));
-                }
-
-                ctor = ctors.OrderByDescending(c => c.GetParameters().Length).First();
-            }
-
             DependencyTypeAttribute typeAttr = fromType.IsDefined(typeof(DependencyTypeAttribute), true)
                 ? fromType.GetCustomAttribute<DependencyTypeAttribute>()
                 : null;
             bool doCtor = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Constructor);
             bool doProp = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Property);
             bool doMethod = typeAttr == null || typeAttr.Type.HasFlag(DependencyType.Method);
+
+            // 选择构造函数：启用构造注入时优先带 [DependencyInject]，否则取参数最多者；
+            // 禁用构造注入时必须有公共无参构造函数。
+            ConstructorInfo[] ctors = fromType.GetConstructors();
+            ConstructorInfo ctor;
+            if (doCtor)
+            {
+                ctor = ctors.FirstOrDefault(c => c.IsDefined(typeof(DependencyInjectAttribute), true));
+                if (ctor == null)
+                {
+                    if (ctors.Length == 0)
+                    {
+                        throw new InvalidOperationException(
+                            string.Format("类型 {0} 没有可访问的公共构造函数。", fromType.FullName));
+                    }
+
+                    ctor = ctors.OrderByDescending(c => c.GetParameters().Length).First();
+                }
+            }
+            else
+            {
+                ctor = ctors.FirstOrDefault(c => c.GetParameters().Length == 0);
+                if (ctor == null)
+                {
+                    throw new InvalidOperationException(string.Format(
+                        "类型 {0} 通过 [DependencyType] 禁用了构造函数注入，但没有公共无参构造函数可供实例化。", fromType.FullName));
+                }
+            }
 
             object instance;
             if (doCtor)
@@ -441,15 +452,19 @@ namespace Jory.IOC
         }
 
         /// <summary>
-        /// fallback 专用：解析单个成员依赖。基础类型 / 字符串返回 fallback 值（如参数默认值或 null）；
+        /// fallback 专用：解析单个成员依赖。简单类型返回 fallback 值（如参数默认值；无默认值的值类型给 default 值）；
         /// 否则按 [DependencyInject] 的 Type/Key 或声明类型解析。
         /// </summary>
         private static object ResolveMemberFor(IResolver resolver, Type memberType,
             DependencyInjectAttribute attr, object fallback)
         {
-            if (memberType.IsPrimitive || memberType == typeof(string))
+            if (Container.IsSimpleType(memberType))
             {
-                return fallback;
+                if (fallback != null)
+                {
+                    return fallback;
+                }
+                return memberType.IsValueType ? Activator.CreateInstance(memberType) : null;
             }
 
             Type resolveType = (attr != null && attr.Type != null) ? attr.Type : memberType;
@@ -473,7 +488,7 @@ namespace Jory.IOC
         /// <summary>尝试解析（带命名 Key）：未注册返回 default。</summary>
         public static object TryResolve(this IResolver resolver, Type fromType, string key)
         {
-            if (resolver.IsRegistered(fromType))
+            if (resolver.IsRegistered(fromType, key))
             {
                 return resolver.Resolve(fromType, key);
             }

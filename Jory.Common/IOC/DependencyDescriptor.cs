@@ -1,4 +1,6 @@
 ﻿using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 namespace Jory.IOC
 {
@@ -107,12 +109,41 @@ namespace Jory.IOC
         public Action<object> OnResolved { get; set; }
 
         /// <summary>
-        /// 单例缓存的实例。Singleton 首次解析成功后由 Container 写入，之后直接复用。
-        /// 由 Container 在 lock 内赋值，保证线程安全。瞬态不使用此字段。
+        /// 用户显式注册的单例实例（仅由 (Type, object) 构造函数写入）。
+        /// 容器自行创建的单例不写这里，而是按“请求类型”存入内部缓存（见 m_singletonCache），
+        /// 以支持开放泛型注册下每个闭合类型各持一个单例。
         /// </summary>
-        public object ToInstance { get; set; }
+        public object ToInstance { get; private set; }
 
         /// <summary>实现类型（容器需要实例化时使用的类型）。只读。</summary>
         public Type ToType { get; }
+
+        /// <summary>
+        /// 容器创建的单例缓存：键 = 请求的服务类型（闭合泛型时为具体闭合类型）。
+        /// ConcurrentDictionary 的读取自带内存屏障，锁外读取安全。
+        /// </summary>
+        private readonly ConcurrentDictionary<Type, object> m_singletonCache
+            = new ConcurrentDictionary<Type, object>();
+
+        /// <summary>容器创建单例时使用的私有锁对象（不暴露给外部，避免外部代码锁同一对象）。</summary>
+        internal object SyncRoot { get; } = new object();
+
+        /// <summary>尝试读取指定请求类型已缓存的单例。</summary>
+        internal bool TryGetCachedInstance(Type serviceType, out object instance)
+        {
+            return m_singletonCache.TryGetValue(serviceType, out instance);
+        }
+
+        /// <summary>缓存指定请求类型的单例（由 Container 在 SyncRoot 锁内调用）。</summary>
+        internal void CacheInstance(Type serviceType, object instance)
+        {
+            m_singletonCache[serviceType] = instance;
+        }
+
+        /// <summary>获取所有已缓存单例的快照（供容器反注册/覆盖时摘除释放跟踪）。</summary>
+        internal IEnumerable<object> GetCachedInstances()
+        {
+            return m_singletonCache.Values;
+        }
     }
 }
