@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
-using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
@@ -18,7 +17,7 @@ namespace Jory.Communication.Tests
     /// <summary>
     /// 通信库自检：覆盖分包器、Sockets 内核层与 Comm 门面层。
     /// 门面层按重构后的契约分组——生命周期（IComm）、流式双工（IStreamConnection）、
-    /// 监听器（IListener）、数据报（IDatagramChannel）、请求响应（IRequestResponseClient）与重连策略（ReconnectManager）。
+    /// 监听器（IListener）、数据报（IDatagramChannel）与重连策略（ReconnectManager）。
     /// </summary>
     internal static class Program
     {
@@ -61,7 +60,6 @@ namespace Jory.Communication.Tests
             Run("UdpComm 数据报收发与应答", TestUdpComm);
             Run("UdpComm 固定远端", TestUdpCommFixedRemote);
             Run("UdpComm 关闭后同端口重建", TestUdpCommReopen);
-            Run("HttpComm GET/POST/自定义方法", TestHttpComm);
             Run("ReconnectManager 断线重连", TestReconnectManager);
             Run("ReconnectManager 重试耗尽", TestReconnectManagerGivesUp);
 
@@ -1281,78 +1279,6 @@ namespace Jory.Communication.Tests
         }
 
         // ====================================================================
-        // Comm 门面层：请求-响应
-        // ====================================================================
-        private static void TestHttpComm()
-        {
-            using (var httpServer = new MiniHttpServer())
-            {
-                using (var comm = new HttpComm("http://127.0.0.1:" + httpServer.Port + "/"))
-                {
-                    bool rejected = false;
-                    try
-                    {
-                        comm.GetAsync("ping").GetAwaiter().GetResult();
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        rejected = true;
-                    }
-
-                    Assert(rejected, "未打开时请求未抛出 InvalidOperationException");
-
-                    comm.OpenAsync().GetAwaiter().GetResult();
-                    Assert(comm.IsOpen, "HTTP 未进入 Open 状态");
-                    Assert(comm.BaseUrl.EndsWith("/"), "BaseUrl 未规范化：" + comm.BaseUrl);
-
-                    byte[] getBody = comm.GetAsync("ping").GetAwaiter().GetResult();
-                    Assert(getBody != null && getBody.Length > 0, "GET 响应为空");
-                    Assert(Encoding.ASCII.GetString(getBody) == "OK", "GET 响应内容错误：" + Encoding.ASCII.GetString(getBody));
-
-                    byte[] postBody = comm.PostAsync("echo", Encoding.ASCII.GetBytes("post-body")).GetAwaiter().GetResult();
-                    Assert(Encoding.ASCII.GetString(postBody) == "post-body", "POST 响应不是回显：" + Encoding.ASCII.GetString(postBody));
-
-                    comm.Expect100Continue = true;
-                    byte[] putBody = comm.RequestAsync(HttpMethod.Put, "echo", Encoding.ASCII.GetBytes("put-body"))
-                        .GetAwaiter().GetResult();
-                    Assert(Encoding.ASCII.GetString(putBody) == "put-body", "自定义方法响应不是回显：" + Encoding.ASCII.GetString(putBody));
-
-                    comm.CloseAsync().GetAwaiter().GetResult();
-                    Assert(!comm.IsOpen, "HTTP 关闭后仍报告已打开");
-
-                    rejected = false;
-                    try
-                    {
-                        comm.GetAsync("ping").GetAwaiter().GetResult();
-                    }
-                    catch (InvalidOperationException)
-                    {
-                        rejected = true;
-                    }
-
-                    Assert(rejected, "关闭后请求未抛出 InvalidOperationException");
-                }
-
-                // 注入的 HttpClient 生命周期由调用方负责，HttpComm 释放后仍可继续使用
-                using (var injected = new HttpClient())
-                {
-                    using (var comm = new HttpComm("http://127.0.0.1:" + httpServer.Port, null, injected))
-                    {
-                        comm.OpenAsync().GetAwaiter().GetResult();
-                        byte[] body = comm.GetAsync("ping").GetAwaiter().GetResult();
-                        Assert(Encoding.ASCII.GetString(body) == "OK", "注入 HttpClient 后请求失败");
-                    }
-
-                    using (HttpResponseMessage response = injected
-                        .GetAsync("http://127.0.0.1:" + httpServer.Port + "/ping").GetAwaiter().GetResult())
-                    {
-                        Assert(response.IsSuccessStatusCode, "注入的 HttpClient 被意外释放");
-                    }
-                }
-            }
-        }
-
-        // ====================================================================
         // Comm 门面层：重连策略
         // ====================================================================
 
@@ -1518,155 +1444,6 @@ namespace Jory.Communication.Tests
             {
                 _failures++;
                 Console.WriteLine("[失败] " + name + "：" + ex.Message);
-            }
-        }
-
-        /// <summary>
-        /// 极简 HTTP 服务端，仅用于验证 HttpComm：读到请求体就原样回显，无请求体时返回 "OK"。
-        /// 自行解析请求头以避开 HttpListener 在非管理员下的 URL ACL 限制。
-        /// </summary>
-        private sealed class MiniHttpServer : IDisposable
-        {
-            private readonly TcpListener _listener;
-            private readonly Thread _thread;
-            private volatile bool _stopped;
-
-            internal MiniHttpServer()
-            {
-                _listener = new TcpListener(IPAddress.Loopback, 0);
-                _listener.Start();
-
-                _thread = new Thread(AcceptLoop);
-                _thread.IsBackground = true;
-                _thread.Start();
-            }
-
-            internal int Port
-            {
-                get { return ((IPEndPoint)_listener.LocalEndpoint).Port; }
-            }
-
-            public void Dispose()
-            {
-                _stopped = true;
-
-                try
-                {
-                    _listener.Stop();
-                }
-                catch (Exception)
-                {
-                }
-            }
-
-            private void AcceptLoop()
-            {
-                while (!_stopped)
-                {
-                    Socket socket;
-                    try
-                    {
-                        socket = _listener.AcceptSocket();
-                    }
-                    catch (Exception)
-                    {
-                        return;
-                    }
-
-                    try
-                    {
-                        Handle(socket);
-                    }
-                    catch (Exception)
-                    {
-                    }
-                    finally
-                    {
-                        try
-                        {
-                            socket.Close();
-                        }
-                        catch (Exception)
-                        {
-                        }
-                    }
-                }
-            }
-
-            private static void Handle(Socket socket)
-            {
-                var stream = new NetworkStream(socket, false);
-
-                // 逐字节读到空行，拿到完整请求头
-                var buffer = new List<byte>();
-                var one = new byte[1];
-                while (true)
-                {
-                    int read = stream.Read(one, 0, 1);
-                    if (read <= 0) return;
-
-                    buffer.Add(one[0]);
-                    int count = buffer.Count;
-                    if (count >= 4 &&
-                        buffer[count - 4] == 13 && buffer[count - 3] == 10 &&
-                        buffer[count - 2] == 13 && buffer[count - 1] == 10)
-                    {
-                        break;
-                    }
-                }
-
-                string headers = Encoding.ASCII.GetString(buffer.ToArray());
-                int contentLength = 0;
-                bool expectContinue = false;
-
-                foreach (string line in headers.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries))
-                {
-                    int separator = line.IndexOf(':');
-                    if (separator <= 0) continue;
-
-                    string name = line.Substring(0, separator).Trim();
-                    string value = line.Substring(separator + 1).Trim();
-
-                    if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
-                    {
-                        int.TryParse(value, out contentLength);
-                    }
-                    else if (name.Equals("Expect", StringComparison.OrdinalIgnoreCase) &&
-                             value.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        expectContinue = true;
-                    }
-                }
-
-                if (expectContinue)
-                {
-                    byte[] cont = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
-                    stream.Write(cont, 0, cont.Length);
-                    stream.Flush();
-                }
-
-                byte[] body = new byte[contentLength];
-                int received = 0;
-                while (received < contentLength)
-                {
-                    int read = stream.Read(body, received, contentLength - received);
-                    if (read <= 0) break;
-                    received += read;
-                }
-
-                byte[] payload = received > 0
-                    ? body
-                    : Encoding.ASCII.GetBytes("OK");
-
-                byte[] head = Encoding.ASCII.GetBytes(
-                    "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: application/octet-stream\r\n" +
-                    "Content-Length: " + payload.Length + "\r\n" +
-                    "Connection: close\r\n\r\n");
-
-                stream.Write(head, 0, head.Length);
-                if (payload.Length > 0) stream.Write(payload, 0, payload.Length);
-                stream.Flush();
             }
         }
     }

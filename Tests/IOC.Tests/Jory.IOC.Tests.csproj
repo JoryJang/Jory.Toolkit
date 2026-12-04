@@ -38,9 +38,9 @@
     <Reference Include="System.Core" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\JoryCommonLibrary.csproj">
-      <Project>{55B42D06-BCF2-44DB-8158-E1CD31535908}</Project>
-      <Name>JoryCommonLibrary</Name>
+    <ProjectReference Include="..\..\Jory.Common\Jory.Common.csproj">
+      <Project>{0EE170F6-644A-5537-D992-693C3237E90C}</Project>
+      <Name>Jory.Common</Name>
     </ProjectReference>
   </ItemGroup>
   <ItemGroup>

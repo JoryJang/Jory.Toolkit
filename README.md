@@ -1,6 +1,11 @@
-# JoryCommonLibrary
+# Jory.Toolkit
 
-一个面向 **.NET Framework 4.5** 的 C# 通用工具库，涵盖依赖注入容器、日志封装、文件/目录操作、字节与大小端转换、MVVM 基类、WPF 值转换器、INI/XML 读写、枚举扩展、字符串/字节工具等，适用于桌面（WPF/WinForms）与控制台程序。
+一个面向 **.NET Framework 4.5+** 的 C# 个人工具集，适用于桌面（WPF/WinForms）与控制台程序。包含两层能力：
+
+| 层 | 程序集 | 内容 |
+|----|--------|------|
+| 通用工具 | `Jory.Common.dll` | 依赖注入容器、日志封装、文件/目录/INI/XML 操作、字节与大小端转换、MVVM 基类、WPF 值转换器、枚举扩展、字符串/字节工具 |
+| 通信栈 | `Jory.Communication.dll` | TCP 客户端/服务端、UDP、串口、HTTP 的统一连接抽象，含分包器、重连管理、缓冲池 |
 
 > 仓库地址：https://github.com/JoryJang/JoryCommon
 
@@ -48,7 +53,7 @@ git clone https://github.com/JoryJang/JoryCommon.git
 
 引用方式（二选一）：
 
-1. **直接引用工程**：在解决方案中“添加现有项目” `JoryCommonLibrary.csproj`，然后对被引用的工程“添加引用 → 项目 → JoryCommonLibrary”。
+1. **直接引用工程**：在解决方案中“添加现有项目” `Jory.Common/Jory.Common.csproj`（通信模块为 `Jory.Communication/Jory.Communication.csproj`），然后对被引用的工程“添加引用 → 项目”。
 2. **引用编译产物**：生成 `Jory.Common.dll` 后，连同 `NLog\NLog.dll` 一起复制到你的输出目录（`csproj` 通过 `HintPath` 引用 `NLog\NLog.dll`，请确保该文件随程序发布）。
 
 ---
@@ -56,45 +61,52 @@ git clone https://github.com/JoryJang/JoryCommon.git
 ## 目录结构
 
 ```
-JoryCommonLibrary/
-├── JoryCommonLibrary.csproj      # 工程文件（FW 4.5，输出 Jory.Common.dll）
-├── JoryCommonLibrary.slnx        # 解决方案
-├── NLog/                         # 内置 NLog.dll 及 NLog 封装（Jory.Log）
-│   ├── NLog.dll
-│   └── NLogger.cs
-├── IOC/                          # 轻量级特性化依赖注入容器（Jory.IOC）
-│   ├── Container.cs / ContainerExtension.cs
-│   ├── DependencyDescriptor.cs / DependencyInjectAttribute.cs
-│   ├── IContainer.cs / IRegistrator.cs / IResolver.cs / IRegistered.cs
-│   └── IOC代码解读.md            # 容器完整实现文档（建议深入阅读）
-├── Converter/                    # WPF IValueConverter / IMultiValueConverter 实现（Jory.Common）
-│   ├── InverseConverter.cs                          # 合并优化：bool / Visibility / 数值 取反
-│   ├── BooleanToVisibilityConverter.cs              # bool -> Visibility（支持反转 / Hidden）
-│   ├── NullToVisibilityConverter.cs                 # null -> Collapsed
-│   ├── StringNullOrEmptyToVisibilityConverter.cs    # 空串 -> Collapsed
-│   ├── EnumToBooleanConverter.cs                    # 枚举 <-> bool（RadioButton 双向）
-│   ├── EqualityConverter.cs                         # 值相等 -> bool / Visibility
-│   └── MultiBooleanConverter.cs                     # 多值 bool 组合（Any / All）
-├── IO/                           # 文件 / 目录 / INI / XML 操作（Jory.Common）
-│   ├── DirectoryHelper.cs        # 目录与文件操作（原 DirectoryHelper）
-│   ├── FileHelper.cs             # 文件读写与文件夹遍历（原 FileHelper）
-│   ├── INIFile.cs                # INI 文件读写
-│   └── XmlHelper.cs              # XML 读写
-├── MVVM/                         # MVVM 通知属性基类（Jory.Common）
-│   ├── ViewModelBase.cs          # MVVM ViewModel 基类
-│   └── PropertyChangedModel.cs   # 通知属性基类
-├── Extensions/                   # 类型扩展（Jory.Common）
-│   └── EnumExtensions.cs         # 枚举扩展（原 EnumExt）
-├── Binary/                       # 字节与大小端转换（Jory.Common）
-│   └── EndianConverter.cs        # 大小端字节转换（原 EndianConverter）
-├── Diagnostics/                  # 诊断与调试工具（Jory.Common）
-│   ├── DumpHelper.cs             # 进程 MiniDump
-│   └── StopwatchHelper.cs        # 代码计时
-├── System/                       # 系统 / 平台辅助（Jory.Common）
-│   └── ConsoleManager.cs         # 控制台窗口显隐
-├── Utility/                      # 通用静态工具（Jory.Common）
-│   └── Functions.cs              # 通用函数（字符串/字节/字节序/UI 线程）
-└── Properties/AssemblyInfo.cs
+Jory.Toolkit/
+├── Jory.Toolkit.slnx             # 解决方案
+├── Jory.Common/                  # 通用工具工程（FW 4.5，输出 Jory.Common.dll）
+│   ├── Jory.Common.csproj
+│   ├── packages.config
+│   ├── NLog/                     # 内置 NLog.dll 及 NLog 封装（Jory.Log）
+│   │   ├── NLog.dll
+│   │   └── NLogger.cs
+│   ├── IOC/                      # 轻量级特性化依赖注入容器（Jory.IOC）
+│   │   ├── Container.cs / ContainerExtension.cs
+│   │   ├── DependencyDescriptor.cs / DependencyInjectAttribute.cs
+│   │   ├── IContainer.cs / IRegistrator.cs / IResolver.cs / IRegistered.cs
+│   │   └── IOC代码解读.md        # 容器完整实现文档（建议深入阅读）
+│   ├── Converter/                # WPF IValueConverter / IMultiValueConverter 实现
+│   │   ├── InverseConverter.cs                       # 合并优化：bool / Visibility / 数值 取反
+│   │   ├── BooleanToVisibilityConverter.cs           # bool -> Visibility（支持反转 / Hidden）
+│   │   ├── NullToVisibilityConverter.cs              # null -> Collapsed
+│   │   ├── StringNullOrEmptyToVisibilityConverter.cs # 空串 -> Collapsed
+│   │   ├── EnumToBooleanConverter.cs                 # 枚举 <-> bool（RadioButton 双向）
+│   │   ├── EqualityConverter.cs                      # 值相等 -> bool / Visibility
+│   │   └── MultiBooleanConverter.cs                  # 多值 bool 组合（Any / All）
+│   ├── IO/                       # 文件 / 目录 / INI / XML 操作
+│   │   ├── DirectoryHelper.cs    # 目录与文件操作（原 DirectoryHelper）
+│   │   ├── FileHelper.cs         # 文件读写与文件夹遍历（原 FileHelper）
+│   │   ├── INIFile.cs            # INI 文件读写
+│   │   └── XmlHelper.cs          # XML 读写
+│   ├── MVVM/                     # MVVM 通知属性基类
+│   │   ├── ViewModelBase.cs      # MVVM ViewModel 基类
+│   │   └── PropertyChangedModel.cs # 通知属性基类
+│   ├── Extensions/               # 类型扩展
+│   │   └── EnumExtensions.cs     # 枚举扩展（原 EnumExt）
+│   ├── Binary/                   # 字节与大小端转换
+│   │   └── EndianConverter.cs    # 大小端字节转换（原 EndianConverter）
+│   ├── Diagnostics/              # 诊断与调试工具
+│   │   ├── DumpHelper.cs         # 进程 MiniDump
+│   │   └── StopwatchHelper.cs    # 代码计时
+│   ├── System/                   # 系统 / 平台辅助
+│   │   └── ConsoleManager.cs     # 控制台窗口显隐
+│   ├── Utility/                  # 通用静态工具
+│   │   └── Functions.cs          # 通用函数（字符串/字节/字节序/UI 线程）
+│   └── Properties/AssemblyInfo.cs
+├── Jory.Communication/           # 通信栈工程（输出 Jory.Communication.dll）
+│   └── Jory.Communication.csproj
+├── Jory.ToolkitDemo/             # WPF 示例程序（TCP / UDP / 串口面板）
+├── Tests/                        # 单元测试（Functions / IOC / Communication）
+└── packages/                     # NuGet 包（NLog）
 ```
 
 ---
@@ -417,10 +429,11 @@ ConsoleManager.Toggle();
 
 ## 构建
 
-使用 Visual Studio 打开 `JoryCommonLibrary.slnx`（或 `JoryCommonLibrary.csproj`），选择 `Debug` / `Release` 后生成即可，产出 `Jory.Common.dll`。也可使用命令行：
+使用 Visual Studio 打开 `Jory.Toolkit.slnx`（或 `Jory.Common/Jory.Common.csproj` / `Jory.Communication/Jory.Communication.csproj`），选择 `Debug` / `Release` 后生成即可，产出 `Jory.Common.dll` 与 `Jory.Communication.dll`。也可使用命令行：
 
 ```bash
-msbuild JoryCommonLibrary.csproj /p:Configuration=Release
+msbuild Jory.Common/Jory.Common.csproj /p:Configuration=Release
+msbuild Jory.Communication/Jory.Communication.csproj /p:Configuration=Release
 ```
 
 > 注意：本机若访问 `github.com` 出现 TLS 证书吊销检查报错（`CRYPT_E_NO_REVOCATION_CHECK`），属网络/证书环境限制，与代码无关。

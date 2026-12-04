@@ -37,10 +37,9 @@
   <ItemGroup>
     <Reference Include="System" />
     <Reference Include="System.Core" />
-    <Reference Include="System.Net.Http" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\JoryCommuication\Jory.Communication.csproj">
+    <ProjectReference Include="..\..\Jory.Communication\Jory.Communication.csproj">
       <Project>{20F0D6D9-61AF-4C6B-837B-3B25612AEB5A}</Project>
       <Name>Jory.Communication</Name>
     </ProjectReference>
