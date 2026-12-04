@@ -10,6 +10,10 @@ namespace Jory.Common
     /// <summary>
     /// 将基数据类型转换为指定端的一个字节数组，
     /// 或将一个字节数组转换为指定端基数据类型。
+    /// <para>
+    /// GetBytes 返回新数组；需要往已有缓冲区（如组包）写入时请使用 WriteBytes 重载，
+    /// 直接按目标端序写入指定位置，不产生中转数组分配。
+    /// </para>
     /// </summary>
     public class EndianConverter
     {
@@ -90,6 +94,27 @@ namespace Jory.Common
             return _isSystemEndianMatch;
         }
 
+        /// <summary>
+        /// 校验写入缓冲区与位置，非法时抛出带说明的异常。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置。</param>
+        /// <param name="size">本次写入的字节数。</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static void ValidateWriteBuffer(byte[] buffer, int offset, int size)
+        {
+            if (buffer == null)
+            {
+                throw new ArgumentNullException(nameof(buffer));
+            }
+
+            if (offset < 0 || offset > buffer.Length - size)
+            {
+                throw new ArgumentOutOfRangeException(nameof(offset),
+                    string.Format("写入位置超出缓冲区范围（需要 {0} 字节，缓冲区长度 {1}）。", size, buffer.Length));
+            }
+        }
+
         #region ushort
 
         /// <summary>
@@ -99,12 +124,32 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(ushort value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[2];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 2」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 2），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, ushort value)
+        {
+            ValidateWriteBuffer(buffer, offset, 2);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 8);
+                buffer[offset + 1] = (byte)value;
+            }
+            return offset + 2;
         }
 
         /// <summary>
@@ -136,12 +181,44 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(ulong value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[8];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 8」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 8），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, ulong value)
+        {
+            ValidateWriteBuffer(buffer, offset, 8);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+                buffer[offset + 2] = (byte)(value >> 16);
+                buffer[offset + 3] = (byte)(value >> 24);
+                buffer[offset + 4] = (byte)(value >> 32);
+                buffer[offset + 5] = (byte)(value >> 40);
+                buffer[offset + 6] = (byte)(value >> 48);
+                buffer[offset + 7] = (byte)(value >> 56);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 56);
+                buffer[offset + 1] = (byte)(value >> 48);
+                buffer[offset + 2] = (byte)(value >> 40);
+                buffer[offset + 3] = (byte)(value >> 32);
+                buffer[offset + 4] = (byte)(value >> 24);
+                buffer[offset + 5] = (byte)(value >> 16);
+                buffer[offset + 6] = (byte)(value >> 8);
+                buffer[offset + 7] = (byte)value;
+            }
+            return offset + 8;
         }
 
         /// <summary>
@@ -187,7 +264,23 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(bool value)
         {
-            return BitConverter.GetBytes(value);
+            var bytes = new byte[1];
+            WriteBytes(bytes, 0, value);
+            return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 1」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 1），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, bool value)
+        {
+            ValidateWriteBuffer(buffer, offset, 1);
+            buffer[offset] = value ? (byte)1 : (byte)0;
+            return offset + 1;
         }
 
         /// <summary>
@@ -212,12 +305,32 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(char value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[2];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 2」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 2），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, char value)
+        {
+            ValidateWriteBuffer(buffer, offset, 2);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 8);
+                buffer[offset + 1] = (byte)value;
+            }
+            return offset + 2;
         }
 
         /// <summary>
@@ -249,12 +362,32 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(short value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[2];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 2」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 2），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, short value)
+        {
+            ValidateWriteBuffer(buffer, offset, 2);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 8);
+                buffer[offset + 1] = (byte)value;
+            }
+            return offset + 2;
         }
 
         /// <summary>
@@ -286,12 +419,36 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(int value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[4];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 4」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 4），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, int value)
+        {
+            ValidateWriteBuffer(buffer, offset, 4);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+                buffer[offset + 2] = (byte)(value >> 16);
+                buffer[offset + 3] = (byte)(value >> 24);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 24);
+                buffer[offset + 1] = (byte)(value >> 16);
+                buffer[offset + 2] = (byte)(value >> 8);
+                buffer[offset + 3] = (byte)value;
+            }
+            return offset + 4;
         }
 
         /// <summary>
@@ -323,12 +480,44 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(long value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[8];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 8」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 8），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, long value)
+        {
+            ValidateWriteBuffer(buffer, offset, 8);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+                buffer[offset + 2] = (byte)(value >> 16);
+                buffer[offset + 3] = (byte)(value >> 24);
+                buffer[offset + 4] = (byte)(value >> 32);
+                buffer[offset + 5] = (byte)(value >> 40);
+                buffer[offset + 6] = (byte)(value >> 48);
+                buffer[offset + 7] = (byte)(value >> 56);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 56);
+                buffer[offset + 1] = (byte)(value >> 48);
+                buffer[offset + 2] = (byte)(value >> 40);
+                buffer[offset + 3] = (byte)(value >> 32);
+                buffer[offset + 4] = (byte)(value >> 24);
+                buffer[offset + 5] = (byte)(value >> 16);
+                buffer[offset + 6] = (byte)(value >> 8);
+                buffer[offset + 7] = (byte)value;
+            }
+            return offset + 8;
         }
 
         /// <summary>
@@ -374,12 +563,36 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(uint value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[4];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 4」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 4），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, uint value)
+        {
+            ValidateWriteBuffer(buffer, offset, 4);
+            if (EndianType == EndianType.Little)
+            {
+                buffer[offset] = (byte)value;
+                buffer[offset + 1] = (byte)(value >> 8);
+                buffer[offset + 2] = (byte)(value >> 16);
+                buffer[offset + 3] = (byte)(value >> 24);
+            }
+            else
+            {
+                buffer[offset] = (byte)(value >> 24);
+                buffer[offset + 1] = (byte)(value >> 16);
+                buffer[offset + 2] = (byte)(value >> 8);
+                buffer[offset + 3] = (byte)value;
+            }
+            return offset + 4;
         }
 
         /// <summary>
@@ -411,12 +624,24 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(float value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[4];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 4」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 4），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, float value)
+        {
+            ValidateWriteBuffer(buffer, offset, 4);
+            int bits;
+            unsafe { bits = *(int*)&value; }
+            return WriteBytes(buffer, offset, bits);
         }
 
         /// <summary>
@@ -454,12 +679,24 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(double value)
         {
-            var bytes = BitConverter.GetBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[8];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 8」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 8），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, double value)
+        {
+            ValidateWriteBuffer(buffer, offset, 8);
+            long bits;
+            unsafe { bits = *(long*)&value; }
+            return WriteBytes(buffer, offset, bits);
         }
 
         /// <summary>
@@ -501,12 +738,38 @@ namespace Jory.Common
         /// <returns></returns>
         public byte[] GetBytes(decimal value)
         {
-            var bytes = DecimalConverter.ToBytes(value);
-            if (!this.IsSystemEndianMatch())
-            {
-                Array.Reverse(bytes);
-            }
+            var bytes = new byte[16];
+            WriteBytes(bytes, 0, value);
             return bytes;
+        }
+
+        /// <summary>
+        /// 将值按指定端序写入缓冲区的指定位置（不分配新数组，decimal.GetBits 的 int[4] 除外）。
+        /// </summary>
+        /// <param name="buffer">目标缓冲区。</param>
+        /// <param name="offset">写入起始位置，取值 0 至「缓冲区长度 − 16」。</param>
+        /// <param name="value">要写入的值。</param>
+        /// <returns>写入后的下一位置（offset + 16），便于连续组包。</returns>
+        public int WriteBytes(byte[] buffer, int offset, decimal value)
+        {
+            ValidateWriteBuffer(buffer, offset, 16);
+            int[] bits = decimal.GetBits(value);
+            if (EndianType == EndianType.Little)
+            {
+                WriteBytes(buffer, offset, bits[0]);
+                WriteBytes(buffer, offset + 4, bits[1]);
+                WriteBytes(buffer, offset + 8, bits[2]);
+                WriteBytes(buffer, offset + 12, bits[3]);
+            }
+            else
+            {
+                // 大端：整体反转 16 字节 = 4 个 int 逆序且每个 int 内字节逆序
+                WriteBytes(buffer, offset, bits[3]);
+                WriteBytes(buffer, offset + 4, bits[2]);
+                WriteBytes(buffer, offset + 8, bits[1]);
+                WriteBytes(buffer, offset + 12, bits[0]);
+            }
+            return offset + 16;
         }
 
         /// <summary>
