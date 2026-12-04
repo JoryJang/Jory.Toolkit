@@ -9,7 +9,7 @@
 
 两个库按需引用、互不依赖（Demo 同时用到两者）。适用于 WPF / WinForms / 控制台程序，尤其适合工业上位机、设备监控类软件的基础层。
 
-> 仓库地址：https://github.com/JoryJang/JoryCommon
+> 仓库地址：https://github.com/JoryJang/Jory.Toolkit
 
 ---
 
@@ -50,7 +50,7 @@
 ## 获取与引用
 
 ```bash
-git clone https://github.com/JoryJang/JoryCommon.git
+git clone https://github.com/JoryJang/Jory.Toolkit.git
 ```
 
 引用方式（二选一）：
