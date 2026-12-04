@@ -652,19 +652,10 @@ namespace Jory.Common
         /// <returns></returns>
         public float ToSingle(byte[] buffer, int offset)
         {
-            if (this.IsSystemEndianMatch())
+            int bits = ToInt32(buffer, offset);
+            unsafe
             {
-                return BitConverter.ToSingle(buffer, offset);
-            }
-            else
-            {
-                // 避免一次 Array.Copy，直接反转索引
-                var bytes = new byte[4];
-                bytes[0] = buffer[offset + 3];
-                bytes[1] = buffer[offset + 2];
-                bytes[2] = buffer[offset + 1];
-                bytes[3] = buffer[offset];
-                return BitConverter.ToSingle(bytes, 0);
+                return *(float*)&bits;
             }
         }
 
@@ -707,23 +698,10 @@ namespace Jory.Common
         /// <returns></returns>
         public double ToDouble(byte[] buffer, int offset)
         {
-            if (this.IsSystemEndianMatch())
+            long bits = ToInt64(buffer, offset);
+            unsafe
             {
-                return BitConverter.ToDouble(buffer, offset);
-            }
-            else
-            {
-                // 避免一次 Array.Copy，直接反转索引
-                var bytes = new byte[8];
-                bytes[0] = buffer[offset + 7];
-                bytes[1] = buffer[offset + 6];
-                bytes[2] = buffer[offset + 5];
-                bytes[3] = buffer[offset + 4];
-                bytes[4] = buffer[offset + 3];
-                bytes[5] = buffer[offset + 2];
-                bytes[6] = buffer[offset + 1];
-                bytes[7] = buffer[offset];
-                return BitConverter.ToDouble(bytes, 0);
+                return *(double*)&bits;
             }
         }
 
@@ -774,26 +752,30 @@ namespace Jory.Common
 
         /// <summary>
         /// 转换为指定端模式的<see cref="decimal"/>数据。
+        /// 直接从缓冲区移位组装 4 个 int，省去 byte[16] 中转（仅 decimal 构造函数要求的 int[4] 分配）。
         /// </summary>
         /// <param name="buffer"></param>
         /// <param name="offset"></param>
         /// <returns></returns>
         public decimal ToDecimal(byte[] buffer, int offset)
         {
-            var bytes = new byte[16];
-            if (this.IsSystemEndianMatch())
+            int[] bits = new int[4];
+            if (EndianType == EndianType.Little)
             {
-                Array.Copy(buffer, offset, bytes, 0, 16);
-                return DecimalConverter.FromBytes(bytes);
+                bits[0] = ToInt32(buffer, offset);
+                bits[1] = ToInt32(buffer, offset + 4);
+                bits[2] = ToInt32(buffer, offset + 8);
+                bits[3] = ToInt32(buffer, offset + 12);
             }
             else
             {
-                for (int i = 0; i < 16; i++)
-                {
-                    bytes[i] = buffer[offset + 15 - i];
-                }
-                return DecimalConverter.FromBytes(bytes);
+                // 大端：16 字节为 [int3 BE][int2 BE][int1 BE][int0 BE]
+                bits[3] = ToInt32(buffer, offset);
+                bits[2] = ToInt32(buffer, offset + 4);
+                bits[1] = ToInt32(buffer, offset + 8);
+                bits[0] = ToInt32(buffer, offset + 12);
             }
+            return new decimal(bits);
         }
 
         #endregion decimal
