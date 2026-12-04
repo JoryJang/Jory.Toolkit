@@ -78,7 +78,6 @@
     <Compile Include="IOC\IRegistrator.cs" />
     <Compile Include="IOC\IResolver.cs" />
     <Compile Include="MVVM\PropertyChangedModel.cs" />
-    <Compile Include="MVVM\ViewModelBase.cs" />
     <Compile Include="NLog\NLogger.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
     <Compile Include="System\ConsoleManager.cs" />
