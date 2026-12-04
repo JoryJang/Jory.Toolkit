@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Threading;
 using System.Security.Cryptography;
 using System.Text;
+using Jory.Communication;
 using Jory.Communication.Buffers;
 using Jory.Communication.Sockets;
 
@@ -33,6 +34,12 @@ namespace Jory.Communication.Tests
             Run("UDP 多线程并发发送", TestUdpConcurrentSend);
             Run("UDP 关闭幂等与重新打开", TestUdpLifecycle);
             Run("UDP 组播双监听", TestUdpMulticast);
+
+            Run("CommBase TCP 客户端/服务端回显", TestCommBaseTcpEcho);
+            Run("CommBase 状态机与错误契约", TestCommBaseStateMachine);
+            Run("UdpComm 数据报收发", TestUdpComm);
+            Run("HttpComm GET/POST 与 SendAsync", TestHttpComm);
+            Run("TcpReconnectManager 断线重连", TestTcpReconnectManager);
 
             Console.WriteLine();
             Console.WriteLine(_failures == 0 ? "全部通过" : "失败 " + _failures + " 项");
@@ -746,6 +753,266 @@ namespace Jory.Communication.Tests
             }
         }
 
+        private static void TestCommBaseTcpEcho()
+        {
+            using (var server = new TcpServerComm(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) =>
+                    session.DataReceived += (src, e) => ((TcpSessionComm)src).SendAsync(e.Data).GetAwaiter().GetResult();
+
+                server.OpenAsync().GetAwaiter().GetResult();
+                Assert(server.IsOpen, "服务端未进入 Open 状态");
+                Assert(server.LocalEndPoint.Port != 0, "服务端端口未回填");
+
+                using (var client = new TcpClientComm("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    var received = new ManualResetEventSlim(false);
+                    byte[] echo = null;
+                    string remote = null;
+
+                    client.DataReceived += (src, e) =>
+                    {
+                        echo = e.Data;
+                        remote = e.Remote;
+                        received.Set();
+                    };
+
+                    client.OpenAsync().GetAwaiter().GetResult();
+                    Assert(client.IsOpen, "客户端未进入 Open 状态");
+                    Assert(client.IsConnected, "客户端未报告已连接");
+
+                    byte[] payload = Encoding.ASCII.GetBytes("comm-base");
+                    client.SendAsync(payload).GetAwaiter().GetResult();
+
+                    Assert(received.Wait(5000), "5s 内未收到回显");
+                    Assert(echo != null && Encoding.ASCII.GetString(echo) == "comm-base", "回显内容错误");
+                    Assert(!string.IsNullOrEmpty(remote), "DataReceived 的 Remote 为空");
+
+                    client.CloseAsync().GetAwaiter().GetResult();
+                    Assert(!client.IsOpen, "关闭后仍报告已打开");
+                }
+            }
+        }
+
+        private static void TestCommBaseStateMachine()
+        {
+            var states = new List<CommState>();
+            object gate = new object();
+
+            using (var server = new TcpServerComm(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                server.SessionAccepted += (srv, session) => { };
+                server.OpenAsync().GetAwaiter().GetResult();
+
+                using (var client = new TcpClientComm("127.0.0.1", server.LocalEndPoint.Port))
+                {
+                    client.StateChanged += (src, state) =>
+                    {
+                        lock (gate) { states.Add(state); }
+                    };
+
+                    client.OpenAsync().GetAwaiter().GetResult();
+                    Assert(client.State == CommState.Open, "连接后状态应为 Open：" + client.State);
+
+                    client.CloseAsync().GetAwaiter().GetResult();
+                    Assert(client.State == CommState.Closed, "关闭后状态应为 Closed：" + client.State);
+
+                    lock (gate)
+                    {
+                        Assert(states.Count == 3, "状态变化次数应为 3，实际 " + states.Count);
+                        Assert(states[0] == CommState.Opening, "首个状态应为 Opening：" + states[0]);
+                        Assert(states[1] == CommState.Open, "第二个状态应为 Open：" + states[1]);
+                        Assert(states[2] == CommState.Closed, "第三个状态应为 Closed：" + states[2]);
+                    }
+
+                    bool sendRejected = false;
+                    try
+                    {
+                        client.SendAsync(new byte[] { 0x01 }).GetAwaiter().GetResult();
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        sendRejected = true;
+                    }
+
+                    Assert(sendRejected, "关闭后发送未抛出 InvalidOperationException");
+                }
+
+                bool broadcastUnsupported = false;
+                try
+                {
+                    server.SendAsync(new byte[] { 0x01 }).GetAwaiter().GetResult();
+                }
+                catch (NotSupportedException)
+                {
+                    broadcastUnsupported = true;
+                }
+
+                Assert(broadcastUnsupported, "服务端 SendAsync 未抛出 NotSupportedException");
+            }
+
+            // 打开失败应落到 Faulted 并抛出异常
+            int closedPort = GetFreeTcpPort();
+            using (var unreachable = new TcpClientComm("127.0.0.1", closedPort))
+            {
+                unreachable.ConnectTimeout = 1000;
+
+                bool failed = false;
+                Exception failure = null;
+                try
+                {
+                    unreachable.OpenAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    failed = true;
+                    failure = ex;
+                }
+
+                Assert(failed, "连接不存在的端口未抛出异常");
+                Assert(failure is SocketException, "连接失败异常类型错误：" + failure.GetType().Name);
+                Assert(unreachable.State == CommState.Faulted, "打开失败后状态应为 Faulted：" + unreachable.State);
+            }
+        }
+
+        private static void TestUdpComm()
+        {
+            using (var receiver = new UdpComm(new IPEndPoint(IPAddress.Loopback, 0)))
+            using (var sender = new UdpComm(new IPEndPoint(IPAddress.Loopback, 0)))
+            {
+                var received = new ManualResetEventSlim(false);
+                string text = null;
+                string remote = null;
+
+                receiver.DataReceived += (src, e) =>
+                {
+                    text = Encoding.ASCII.GetString(e.Data);
+                    remote = e.Remote;
+                    received.Set();
+                };
+
+                receiver.OpenAsync().GetAwaiter().GetResult();
+                sender.OpenAsync().GetAwaiter().GetResult();
+
+                Assert(receiver.LocalEndPoint.Port != 0, "UDP 端口未回填");
+
+                sender.SendToAsync(Encoding.ASCII.GetBytes("udp-comm"), receiver.LocalEndPoint)
+                    .GetAwaiter().GetResult();
+
+                Assert(received.Wait(5000), "5s 内未收到数据报");
+                Assert(text == "udp-comm", "数据报内容错误：" + text);
+                Assert(!string.IsNullOrEmpty(remote), "UDP DataReceived 的 Remote 为空");
+
+                bool rejected = false;
+                try
+                {
+                    sender.SendAsync(new byte[] { 0x01 }).GetAwaiter().GetResult();
+                }
+                catch (InvalidOperationException)
+                {
+                    rejected = true;
+                }
+
+                Assert(rejected, "未配置固定远端时 SendAsync 未抛出 InvalidOperationException");
+            }
+        }
+
+        private static void TestHttpComm()
+        {
+            using (var httpServer = new MiniHttpServer())
+            using (var comm = new HttpComm("http://127.0.0.1:" + httpServer.Port + "/"))
+            {
+                comm.OpenAsync().GetAwaiter().GetResult();
+                Assert(comm.IsOpen, "HTTP 未进入 Open 状态");
+
+                byte[] getBody = comm.GetAsync("ping").GetAwaiter().GetResult();
+                Assert(getBody != null && getBody.Length > 0, "GET 响应为空");
+                Assert(Encoding.ASCII.GetString(getBody) == "OK", "GET 响应内容错误：" + Encoding.ASCII.GetString(getBody));
+
+                byte[] postBody = comm.PostAsync("echo", Encoding.ASCII.GetBytes("post-body")).GetAwaiter().GetResult();
+                Assert(Encoding.ASCII.GetString(postBody) == "post-body", "POST 响应不是回显：" + Encoding.ASCII.GetString(postBody));
+
+                var received = new ManualResetEventSlim(false);
+                byte[] data = null;
+                comm.DataReceived += (src, e) =>
+                {
+                    data = e.Data;
+                    received.Set();
+                };
+
+                comm.SendAsync(Encoding.ASCII.GetBytes("via-send")).GetAwaiter().GetResult();
+                Assert(received.Wait(5000), "SendAsync 未触发 DataReceived");
+                Assert(data != null && Encoding.ASCII.GetString(data) == "via-send", "DataReceived 内容错误");
+
+                comm.CloseAsync().GetAwaiter().GetResult();
+                Assert(!comm.IsOpen, "HTTP 关闭后仍报告已打开");
+            }
+        }
+
+        private static void TestTcpReconnectManager()
+        {
+            var server = new TcpServerComm(new IPEndPoint(IPAddress.Loopback, 0));
+            try
+            {
+                server.SessionAccepted += (srv, session) =>
+                    session.DataReceived += (src, e) => ((TcpSessionComm)src).SendAsync(e.Data).GetAwaiter().GetResult();
+                server.OpenAsync().GetAwaiter().GetResult();
+
+                using (var manager = new TcpReconnectManager(new TcpClientComm("127.0.0.1", server.LocalEndPoint.Port)))
+                {
+                    manager.InitialDelay = 100;
+                    manager.MaxDelay = 500;
+
+                    manager.StartAsync().GetAwaiter().GetResult();
+                    Assert(manager.Comm.IsOpen, "管理器未完成首次连接");
+                    Assert(manager.AttemptCount == 0, "首次连接成功后尝试次数未归零");
+
+                    server.CloseAsync().GetAwaiter().GetResult();
+                    Assert(WaitUntil(delegate { return !manager.Comm.IsOpen; }, 5000), "断线后状态未回落到 Closed");
+
+                    server.OpenAsync().GetAwaiter().GetResult();
+                    Assert(WaitUntil(delegate { return manager.Comm.IsOpen; }, 10000), "10s 内未自动重连");
+
+                    var received = new ManualResetEventSlim(false);
+                    byte[] echo = null;
+                    manager.Comm.DataReceived += (src, e) =>
+                    {
+                        echo = e.Data;
+                        received.Set();
+                    };
+
+                    manager.Comm.SendAsync(Encoding.ASCII.GetBytes("again")).GetAwaiter().GetResult();
+                    Assert(received.Wait(5000), "重连后未收到回显");
+                    Assert(echo != null && Encoding.ASCII.GetString(echo) == "again", "重连后回显内容错误");
+                }
+            }
+            finally
+            {
+                server.Dispose();
+            }
+        }
+
+        private static bool WaitUntil(Func<bool> condition, int timeoutMilliseconds)
+        {
+            var watch = Stopwatch.StartNew();
+            while (watch.ElapsedMilliseconds < timeoutMilliseconds)
+            {
+                if (condition()) return true;
+                Thread.Sleep(20);
+            }
+
+            return condition();
+        }
+
+        private static int GetFreeTcpPort()
+        {
+            var probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+            return port;
+        }
+
         private static int GetFreeUdpPort()
         {
             using (var probe = new UdpEndpoint(new IPEndPoint(IPAddress.Any, 0)))
@@ -788,6 +1055,155 @@ namespace Jory.Communication.Tests
             {
                 _failures++;
                 Console.WriteLine("[失败] " + name + "：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 极简 HTTP 服务端，仅用于验证 HttpComm：读到请求体就原样回显，无请求体时返回 "OK"。
+        /// 自行解析请求头以避开 HttpListener 在非管理员下的 URL ACL 限制。
+        /// </summary>
+        private sealed class MiniHttpServer : IDisposable
+        {
+            private readonly TcpListener _listener;
+            private readonly Thread _thread;
+            private volatile bool _stopped;
+
+            internal MiniHttpServer()
+            {
+                _listener = new TcpListener(IPAddress.Loopback, 0);
+                _listener.Start();
+
+                _thread = new Thread(AcceptLoop);
+                _thread.IsBackground = true;
+                _thread.Start();
+            }
+
+            internal int Port
+            {
+                get { return ((IPEndPoint)_listener.LocalEndpoint).Port; }
+            }
+
+            public void Dispose()
+            {
+                _stopped = true;
+
+                try
+                {
+                    _listener.Stop();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            private void AcceptLoop()
+            {
+                while (!_stopped)
+                {
+                    Socket socket;
+                    try
+                    {
+                        socket = _listener.AcceptSocket();
+                    }
+                    catch (Exception)
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        Handle(socket);
+                    }
+                    catch (Exception)
+                    {
+                    }
+                    finally
+                    {
+                        try
+                        {
+                            socket.Close();
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    }
+                }
+            }
+
+            private static void Handle(Socket socket)
+            {
+                var stream = new NetworkStream(socket, false);
+
+                // 逐字节读到空行，拿到完整请求头
+                var buffer = new List<byte>();
+                var one = new byte[1];
+                while (true)
+                {
+                    int read = stream.Read(one, 0, 1);
+                    if (read <= 0) return;
+
+                    buffer.Add(one[0]);
+                    int count = buffer.Count;
+                    if (count >= 4 &&
+                        buffer[count - 4] == 13 && buffer[count - 3] == 10 &&
+                        buffer[count - 2] == 13 && buffer[count - 1] == 10)
+                    {
+                        break;
+                    }
+                }
+
+                string headers = Encoding.ASCII.GetString(buffer.ToArray());
+                int contentLength = 0;
+                bool expectContinue = false;
+
+                foreach (string line in headers.Split(new string[] { "\r\n" }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    int separator = line.IndexOf(':');
+                    if (separator <= 0) continue;
+
+                    string name = line.Substring(0, separator).Trim();
+                    string value = line.Substring(separator + 1).Trim();
+
+                    if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase))
+                    {
+                        int.TryParse(value, out contentLength);
+                    }
+                    else if (name.Equals("Expect", StringComparison.OrdinalIgnoreCase) &&
+                             value.IndexOf("100-continue", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        expectContinue = true;
+                    }
+                }
+
+                if (expectContinue)
+                {
+                    byte[] cont = Encoding.ASCII.GetBytes("HTTP/1.1 100 Continue\r\n\r\n");
+                    stream.Write(cont, 0, cont.Length);
+                    stream.Flush();
+                }
+
+                byte[] body = new byte[contentLength];
+                int received = 0;
+                while (received < contentLength)
+                {
+                    int read = stream.Read(body, received, contentLength - received);
+                    if (read <= 0) break;
+                    received += read;
+                }
+
+                byte[] payload = received > 0
+                    ? body
+                    : Encoding.ASCII.GetBytes("OK");
+
+                byte[] head = Encoding.ASCII.GetBytes(
+                    "HTTP/1.1 200 OK\r\n" +
+                    "Content-Type: application/octet-stream\r\n" +
+                    "Content-Length: " + payload.Length + "\r\n" +
+                    "Connection: close\r\n\r\n");
+
+                stream.Write(head, 0, head.Length);
+                if (payload.Length > 0) stream.Write(payload, 0, payload.Length);
+                stream.Flush();
             }
         }
     }

@@ -46,6 +46,14 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Buffers\SegmentBufferPool.cs" />
+    <Compile Include="Comm\CommBase.cs" />
+    <Compile Include="Comm\HttpComm.cs" />
+    <Compile Include="Comm\SerialComm.cs" />
+    <Compile Include="Comm\TcpClientComm.cs" />
+    <Compile Include="Comm\TcpReconnectManager.cs" />
+    <Compile Include="Comm\TcpServerComm.cs" />
+    <Compile Include="Comm\TcpSessionComm.cs" />
+    <Compile Include="Comm\UdpComm.cs" />
     <Compile Include="Core\DelimiterPacketReader.cs" />
     <Compile Include="Core\IPacketReader.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

@@ -489,3 +489,60 @@ public sealed class HttpComm : CommBase
 3. **重连拆分方式**：新增 `TcpReconnectManager` 承载重连（推荐），还是保留 `TcpClientConnection` 现状仅做 `CommBase` 包装？
 4. **框架范围**：默认维持 .NET Framework 4.5.2 / C# 7.3，是否评估 `netstandard2.0` 多目标？
 5. **服务端广播 API**：`TcpServerComm` 的群发是否纳入统一契约，还是保留服务端专有方法？
+
+---
+
+## 十、落地记录（P0–P6 已实施）
+
+> 本节记录实际落地结果。决策采用第九节各问题的**推荐项**：发送语义=已受理、HTTP 纳入本期、重连由新增 `TcpReconnectManager` 承载、框架维持 4.5.2 / C# 7.3、服务端群发以专有方法 `Broadcast` 提供。
+
+### 10.1 新增文件清单
+
+全部位于 `JoryCommuication/Comm/`，命名空间统一为 `Jory.Communication`（业务侧只需 `using Jory.Communication;`）：
+
+| 文件 | 内容 | 对应方案 |
+|------|------|---------|
+| `CommBase.cs` | `CommState` + `DataReceivedEventArgs` + `CommErrorEventArgs` + `CommBase` | 5.2 |
+| `TcpClientComm.cs` | 委托 `TcpClientConnection`，`AutoReconnect` 固定 false | 5.3 |
+| `TcpServerComm.cs` | 委托 `TcpServer`，`SendAsync` 抛 `NotSupportedException` + `Broadcast` | 5.3 |
+| `TcpSessionComm.cs` | 会话级统一视图 + `SessionPacketsEventArgs` | 5.3 |
+| `UdpComm.cs` | 委托 `UdpEndpoint`，保留 `SendToAsync`/组播 API | 5.3 |
+| `SerialComm.cs` | 委托 `SerialPortTransport` | 5.3 |
+| `HttpComm.cs` | `HttpClientHandler` + `ServicePoint.ConnectionLeaseTimeout` | 4.5 |
+| `TcpReconnectManager.cs` | 指数退避重连管理器 | P5 |
+
+既有 14 个源文件**零改动**（`git status` 仅显示 csproj 与测试文件的修改）。
+
+### 10.2 与方案的偏差及理由（8 处）
+
+| # | 偏差 | 理由 |
+|---|------|------|
+| 1 | `Task.FromResult(true)` 取代 `Task.CompletedTask` | **4.5.2 无 `Task.CompletedTask`（4.6 才引入）**，方案 4.6 表格漏列此项 |
+| 2 | `TaskCompletionSource` 未启用 `RunContinuationsAsynchronously` | 该选项同为 4.6 新增，4.5.2 不可用 |
+| 3 | `Dispose` 不显式释放两个 `SemaphoreSlim` | 未访问 `AvailableWaitHandle` 时不持有非托管资源；显式释放会让并发在途的 `Release()` 抛 `ObjectDisposedException` |
+| 4 | `OpenAsync` 取消时落 `Closed` 且不报错，其余异常才落 `Faulted` + `ErrorOccurred` | 方案骨架把取消也归入 `Faulted`，语义上取消不应算故障 |
+| 5 | `OpenAsync` 成功后仅当状态仍为 `Opening` 才置 `Open` | 防止"打开过程中对端已断开"被强行覆盖成 `Open` |
+| 6 | 新增 `protected MarkEstablished()` | `TcpSessionComm` 的会话由服务端建立，需要一个合规入口直接置 `Open`，避免在构造期跑异步打开流程 |
+| 7 | `HttpComm` 增补 `PooledConnectionLifetime` 与 `Expect100Continue`（默认 false） | 前者是 `SocketsHttpHandler.PooledConnectionLifetime` 在 4.5.2 的等价物；后者省去一次 100-continue 往返 |
+| 8 | `TcpServerComm` 补 `Broadcast`/`BroadcastAsync` | 方案要求"保留服务端原有 Broadcast 语义"，但内核 `TcpServer` 原本并无该方法，属补齐而非搬运 |
+
+### 10.3 验收结果
+
+| 项 | 结果 |
+|----|------|
+| `Jory.Communication` 编译（v4.5.2 / LangVersion 7.3） | **0 警告 0 错误** |
+| `Tests/Communication.Tests` | **20/20 通过**（原 15 项 + 新增 5 项） |
+| `Jory.Common` 与其余测试工程 | 编译通过 |
+| `Jory.CommonDemo`（WPF） | 未纳入验证：传统 WPF 工程的 XAML 编译目标需 Visual Studio 的 WPF targets，`dotnet build` 无法驱动（既有工具链限制，与本次改造无关） |
+
+新增 5 项用例：`CommBase TCP 客户端/服务端回显`、`CommBase 状态机与错误契约`、`UdpComm 数据报收发`、`HttpComm GET/POST 与 SendAsync`、`TcpReconnectManager 断线重连`。
+
+> HTTP 用例内置了一个自行解析请求头的极简服务端（`MiniHttpServer`），以避开 `HttpListener` 在非管理员账号下的 URL ACL 限制。
+
+### 10.4 遗留与提示
+
+1. **P7（Demo 迁移）未做**：`Jory.CommonDemo` 仍是旧 API 演示，可选后续补一个"只认 `CommBase`"的面板。
+2. **P8（`[Obsolete]` 过渡）未做**：按方案要求，需先确认库外 UEM 引用清零。
+3. **`DataReceivedEventArgs` 命名冲突提示**：`System.Diagnostics` 下已有同名类型。消费者若同时 `using System.Diagnostics;` 与 `using Jory.Communication;` 并显式书写该类型名，会触发 CS0104；用 lambda 推断参数类型则无影响。若实际反馈为痛点，可评估改名为 `CommDataReceivedEventArgs`。
+4. **串口无 Closed 事件**：`SerialPortTransport` 不提供关闭通知，`SerialComm` 以"错误后 `IsOpen` 为 false"作为掉线启发式判断，热插拔场景需业务侧配合重试。
+
