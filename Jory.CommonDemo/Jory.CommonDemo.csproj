@@ -73,17 +73,20 @@
       <SubType>Code</SubType>
     </Compile>
     <Compile Include="Models\DemoOptions.cs" />
+    <Compile Include="Models\EnumOption.cs" />
     <Compile Include="Models\LogEntry.cs" />
+    <Compile Include="Models\MessageEntry.cs" />
     <Compile Include="Models\ProtocolMode.cs" />
     <Compile Include="Models\ProtocolOption.cs" />
     <Compile Include="Services\CommonLibrarySelfTest.cs" />
     <Compile Include="Services\DemoContainer.cs" />
-    <Compile Include="Services\LengthPrefixPacketReader.cs" />
     <Compile Include="Services\LogHub.cs" />
+    <Compile Include="Services\LogHubLoggerFactory.cs" />
     <Compile Include="Services\OptionsStore.cs" />
     <Compile Include="Services\ProtocolCodec.cs" />
     <Compile Include="Services\RelayCommand.cs" />
     <Compile Include="ViewModels\MainViewModel.cs" />
+    <Compile Include="ViewModels\SerialPortViewModel.cs" />
     <Compile Include="ViewModels\TcpClientViewModel.cs" />
     <Compile Include="ViewModels\TcpServerViewModel.cs" />
     <Compile Include="ViewModels\TransportViewModelBase.cs" />

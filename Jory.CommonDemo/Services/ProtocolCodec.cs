@@ -10,6 +10,10 @@ namespace Jory.CommonDemo.Services
     /// 协议编解码：统一处理三种分包方式的封帧与分包器创建。
     /// 文本行模式追加 0x0A；长度前缀模式追加 4 字节大端长度头（<see cref="Functions.ToBigEndianBytes(int)"/> 即为大端）。
     /// </summary>
+    /// <remarks>
+    /// 长度前缀分包器直接复用库内实现，只需把字节序指定为大端、长度只表示负载长度，
+    /// 不再需要在 Demo 里维护一份自定义 <see cref="IPacketReader"/>。
+    /// </remarks>
     public sealed class ProtocolCodec
     {
         public const byte LineDelimiter = (byte)'\n';
@@ -24,7 +28,8 @@ namespace Jory.CommonDemo.Services
                 case ProtocolMode.Line:
                     return new DelimiterPacketReader(LineDelimiter, false);
                 case ProtocolMode.LengthPrefix:
-                    return new LengthPrefixPacketReader();
+                    // 4 字节大端长度头，长度只表示负载长度（不含前缀）
+                    return new LengthPrefixPacketReader(LengthHeaderSize, false, false);
                 default:
                     return null;
             }

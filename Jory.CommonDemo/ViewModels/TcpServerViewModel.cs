@@ -13,23 +13,30 @@ using Jory.Communication.Sockets;
 
 namespace Jory.CommonDemo.ViewModels
 {
-    /// <summary>服务端会话列表项：包装 TcpSession，定时刷新活跃时间。</summary>
+    /// <summary>服务端会话列表项：包装统一契约视图 <see cref="TcpSessionComm"/>，定时刷新活跃时间。</summary>
     public sealed class SessionItem : PropertyChangedModel
     {
-        public SessionItem(TcpSession session)
+        public SessionItem(TcpSessionComm session)
         {
             if (session == null) throw new ArgumentNullException(nameof(session));
-            Session = session;
+            Comm = session;
         }
 
-        public TcpSession Session { get; }
+        /// <summary>会话的统一契约视图：收发与关闭都走 <see cref="IStreamConnection"/></summary>
+        public TcpSessionComm Comm { get; }
+
+        /// <summary>底层内核会话，仅用于展示活跃时间等诊断信息</summary>
+        public TcpSession Session
+        {
+            get { return Comm.Session; }
+        }
 
         public string Display
         {
             get
             {
-                string id = Session.Id.ToString("N").Substring(0, 8);
-                string remote = Session.RemoteEndPoint == null ? "-" : Session.RemoteEndPoint.ToString();
+                string id = Comm.SessionId.ToString("N").Substring(0, 8);
+                string remote = Comm.RemoteEndPoint == null ? "-" : Comm.RemoteEndPoint.ToString();
                 return string.Format("{0}  [{1}]", remote, id);
             }
         }
@@ -37,6 +44,12 @@ namespace Jory.CommonDemo.ViewModels
         public string LastActiveText
         {
             get { return Session.LastActiveTime.ToLocalTime().ToString("HH:mm:ss.fff"); }
+        }
+
+        /// <summary>对端端点文本，用于收发记录的对端列</summary>
+        public string PeerText
+        {
+            get { return Comm.RemoteEndPoint == null ? "-" : Comm.RemoteEndPoint.ToString(); }
         }
 
         public int PendingSendCount
@@ -59,11 +72,15 @@ namespace Jory.CommonDemo.ViewModels
     }
 
     /// <summary>TCP 服务端面板：监听、会话管理、分包接收、单播/广播发送。</summary>
+    /// <remarks>
+    /// 重构后监听器不再继承"单一对端发送"语义：<see cref="TcpServerComm"/> 只实现 <see cref="IListener{TSession}"/>，
+    /// 单播交给会话视图 <see cref="TcpSessionComm"/>，群发走 <see cref="TcpServerComm.Broadcast"/>。
+    /// </remarks>
     public sealed class TcpServerViewModel : TransportViewModelBase
     {
         private readonly DispatcherTimer _refreshTimer;
 
-        private TcpServer _server;
+        private TcpServerComm _server;
         private SessionItem _selectedSession;
 
         private string _bindAddress = "0.0.0.0";
@@ -165,7 +182,7 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            var server = new TcpServer(new IPEndPoint(address, Port))
+            var server = new TcpServerComm(new IPEndPoint(address, Port))
             {
                 Backlog = Math.Max(1, Backlog),
                 ReceiveBufferSize = Math.Max(1024, ReceiveBufferSize),
@@ -177,11 +194,11 @@ namespace Jory.CommonDemo.ViewModels
 
             server.SessionAccepted += OnSessionAccepted;
             server.AcceptFailed += OnAcceptFailed;
-            server.Error += OnServerError;
+            server.ErrorOccurred += OnServerError;
 
             try
             {
-                server.Start();
+                server.OpenAsync().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
@@ -201,34 +218,36 @@ namespace Jory.CommonDemo.ViewModels
 
         public override void Stop()
         {
-            TcpServer server = _server;
+            TcpServerComm server = _server;
             _server = null;
 
             _refreshTimer.Stop();
+            IsRunning = false;
 
             if (server != null)
             {
                 server.SessionAccepted -= OnSessionAccepted;
                 server.AcceptFailed -= OnAcceptFailed;
-                server.Error -= OnServerError;
+                server.ErrorOccurred -= OnServerError;
+
+                // Dispose 内部会停止监听、关闭并释放全部会话视图
                 server.Dispose();
             }
 
             Sessions.Clear();
             SelectedSession = null;
-            IsRunning = false;
             ListenInfo = "未监听";
             OnPropertyChanged("SessionCount");
 
             Log.Info(Title, "已停止监听并关闭全部会话。");
         }
 
-        private void OnSessionAccepted(TcpServer server, TcpSession session)
+        private void OnSessionAccepted(object sender, TcpSessionComm session)
         {
             session.PacketsReceived += OnSessionPackets;
             session.DataReceived += OnSessionData;
-            session.Closed += OnSessionClosed;
-            session.Error += OnSessionError;
+            session.StateChanged += OnSessionStateChanged;
+            session.ErrorOccurred += OnSessionError;
 
             var item = new SessionItem(session);
             Post(() =>
@@ -241,77 +260,89 @@ namespace Jory.CommonDemo.ViewModels
             Log.Info(Title, "接受连接：" + item.Display);
         }
 
-        private void OnSessionClosed(TcpSession session, Exception reason)
+        private void OnSessionStateChanged(object sender, CommState state)
         {
-            session.PacketsReceived -= OnSessionPackets;
-            session.DataReceived -= OnSessionData;
-            session.Closed -= OnSessionClosed;
-            session.Error -= OnSessionError;
+            if (state != CommState.Closed) return;
 
-            Post(() =>
-            {
-                SessionItem item = Find(session);
-                if (item != null)
-                {
-                    Sessions.Remove(item);
-                    if (ReferenceEquals(SelectedSession, item)) SelectedSession = Sessions.Count > 0 ? Sessions[0] : null;
-                }
+            var session = sender as TcpSessionComm;
+            if (session == null) return;
 
-                OnPropertyChanged("SessionCount");
-            });
+            Detach(session);
 
-            Log.Info(Title, reason == null
-                ? "会话正常关闭：" + session.RemoteEndPoint
-                : "会话异常关闭：" + session.RemoteEndPoint + " → " + reason.Message);
+            if (!IsRunning) return;
+
+            Post(() => RemoveItem(session));
+            Log.Info(Title, "会话已关闭：" + (session.RemoteEndPoint == null ? "-" : session.RemoteEndPoint.ToString()));
         }
 
-        private void OnSessionError(TcpSession session, Exception exception)
+        private void OnSessionError(object sender, CommErrorEventArgs e)
         {
-            Log.Error(Title, "会话异常 " + session.RemoteEndPoint, exception);
+            var session = sender as TcpSessionComm;
+            string remote = session == null || session.RemoteEndPoint == null ? "-" : session.RemoteEndPoint.ToString();
+            Log.Error(Title, "会话异常 " + remote, e.Error);
         }
 
-        private void OnSessionPackets(TcpSession session, IList<byte[]> packets)
+        private void OnSessionPackets(object sender, SessionPacketsEventArgs e)
         {
-            for (int i = 0; i < packets.Count; i++)
+            var session = sender as TcpSessionComm;
+            if (session == null) return;
+
+            string peer = PeerOf(session);
+
+            for (int i = 0; i < e.Packets.Count; i++)
             {
-                byte[] packet = packets[i];
+                byte[] packet = e.Packets[i];
                 CountReceive(packet.Length);
-                LogFrame("RX", packet);
+                LogFrame("RX", packet, peer);
 
-                if (!EchoEnabled || session.IsClosed) continue;
+                if (!EchoEnabled) continue;
 
                 byte[] frame = Codec.Encode(CurrentMode, packet);
-                if (session.Send(frame))
+                string reason;
+                if (TrySend(session, frame, out reason))
                 {
                     CountSend(frame.Length);
-                    LogFrame("TX(ECHO)", packet);
+                    LogFrame("TX(ECHO)", packet, peer);
+                }
+                else
+                {
+                    Log.Warn(Title, "回显被丢弃：" + reason);
                 }
             }
         }
 
-        private void OnSessionData(TcpSession session, byte[] data)
+        private void OnSessionData(object sender, DataReceivedEventArgs e)
         {
-            if (CurrentMode != ProtocolMode.Raw) return;
+            var session = sender as TcpSessionComm;
+            if (session == null || CurrentMode != ProtocolMode.Raw) return;
 
-            CountReceive(data.Length);
-            if (LogRawChunks) LogFrame("RX(RAW)", data);
+            string peer = PeerOf(session);
 
-            if (!EchoEnabled || session.IsClosed) return;
-            if (session.Send(data))
+            CountReceive(e.Data.Length);
+            if (LogRawChunks) LogFrame("RX(RAW)", e.Data, peer);
+
+            if (!EchoEnabled) return;
+
+            string reason;
+            if (TrySend(session, e.Data, out reason))
             {
-                CountSend(data.Length);
-                LogFrame("TX(ECHO)", data);
+                CountSend(e.Data.Length);
+                LogFrame("TX(ECHO)", e.Data, peer);
+            }
+            else
+            {
+                Log.Warn(Title, "回显被丢弃：" + reason);
             }
         }
 
-        private void OnAcceptFailed(TcpServer server, SocketError error)
+        private void OnAcceptFailed(object sender, SocketError error)
         {
             Log.Warn(Title, "接受连接失败：" + error);
         }
 
-        private void OnServerError(TcpServer server, Exception exception)
+        private void OnServerError(object sender, CommErrorEventArgs e)
         {
-            Log.Error(Title, "服务端异常", exception);
+            Log.Error(Title, "服务端异常", e.Error);
         }
 
         private void SendToSelected()
@@ -330,14 +361,15 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            if (item.Session.Send(frame))
+            string reason;
+            if (TrySend(item.Comm, frame, out reason))
             {
                 CountSend(frame.Length);
-                LogFrame("TX → " + item.Display, frame);
+                LogFrame("TX", frame, item.PeerText);
             }
             else
             {
-                Log.Warn(Title, "会话已关闭，发送被丢弃。");
+                Log.Warn(Title, "发送被丢弃：" + reason);
             }
         }
 
@@ -350,16 +382,23 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            var snapshot = new List<SessionItem>(Sessions);
-            int ok = 0;
-            for (int i = 0; i < snapshot.Count; i++)
+            TcpServerComm server = _server;
+            if (server == null || !server.IsOpen)
             {
-                if (!snapshot[i].Session.Send(frame)) continue;
-                ok++;
-                CountSend(frame.Length);
+                Log.Warn(Title, "服务端尚未监听，无法广播。");
+                return;
             }
 
-            LogFrame(string.Format("TX 广播 {0}/{1} 会话", ok, snapshot.Count), frame);
+            try
+            {
+                int ok = server.Broadcast(frame);
+                CountSend(ok, (long)frame.Length * ok);
+                LogFrame("TX(广播)", frame, string.Format("{0}/{1} 会话", ok, Sessions.Count));
+            }
+            catch (Exception ex)
+            {
+                Log.Error(Title, "广播失败", ex);
+            }
         }
 
         private void DisconnectSelected()
@@ -367,14 +406,14 @@ namespace Jory.CommonDemo.ViewModels
             SessionItem item = SelectedSession;
             if (item == null) return;
 
-            item.Session.Close();
+            CloseQuietly(item.Comm);
             Log.Info(Title, "主动关闭会话：" + item.Display);
         }
 
         private void DisconnectAll()
         {
             var snapshot = new List<SessionItem>(Sessions);
-            for (int i = 0; i < snapshot.Count; i++) snapshot[i].Session.Close();
+            for (int i = 0; i < snapshot.Count; i++) CloseQuietly(snapshot[i].Comm);
             Log.Info(Title, "已关闭全部会话（" + snapshot.Count + " 个）。");
         }
 
@@ -383,11 +422,75 @@ namespace Jory.CommonDemo.ViewModels
             for (int i = 0; i < Sessions.Count; i++) Sessions[i].Refresh();
         }
 
-        private SessionItem Find(TcpSession session)
+        /// <summary>取会话对端端点文本，用于收发记录的对端列。</summary>
+        private static string PeerOf(TcpSessionComm session)
+        {
+            if (session == null || session.RemoteEndPoint == null) return "-";
+            return session.RemoteEndPoint.ToString();
+        }
+
+        /// <summary>向会话视图入队一帧；返回 false 时通过 reason 说明原因。</summary>
+        private static bool TrySend(TcpSessionComm session, byte[] frame, out string reason)
+        {
+            reason = null;
+
+            if (session == null || !session.IsOpen)
+            {
+                reason = "会话已关闭。";
+                return false;
+            }
+
+            try
+            {
+                session.SendAsync(frame).GetAwaiter().GetResult();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = ex.Message;
+                return false;
+            }
+        }
+
+        private static void CloseQuietly(TcpSessionComm session)
+        {
+            try
+            {
+                session.CloseAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>
+        /// 退订会话视图事件。
+        /// 不在此处释放视图：状态变化可能正发生在 <c>CloseAsync</c> 内部（持有生命周期锁），
+        /// 再次进入 Dispose→CloseAsync 会自锁；视图由服务端持有，退订后即可被回收。
+        /// </summary>
+        private void Detach(TcpSessionComm session)
+        {
+            session.PacketsReceived -= OnSessionPackets;
+            session.DataReceived -= OnSessionData;
+            session.StateChanged -= OnSessionStateChanged;
+            session.ErrorOccurred -= OnSessionError;
+        }
+
+        private void RemoveItem(TcpSessionComm session)
+        {
+            SessionItem item = Find(session);
+            if (item == null) return;
+
+            Sessions.Remove(item);
+            if (ReferenceEquals(SelectedSession, item)) SelectedSession = Sessions.Count > 0 ? Sessions[0] : null;
+            OnPropertyChanged("SessionCount");
+        }
+
+        private SessionItem Find(TcpSessionComm session)
         {
             for (int i = 0; i < Sessions.Count; i++)
             {
-                if (ReferenceEquals(Sessions[i].Session, session)) return Sessions[i];
+                if (ReferenceEquals(Sessions[i].Comm, session)) return Sessions[i];
             }
 
             return null;

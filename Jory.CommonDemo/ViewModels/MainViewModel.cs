@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.IO.Ports;
 using System.Windows.Input;
 using Jory.Common;
 using Jory.CommonDemo.Models;
@@ -8,7 +10,7 @@ using Jory.CommonDemo.Services;
 namespace Jory.CommonDemo.ViewModels
 {
     /// <summary>
-    /// 主视图模型：聚合四个收发面板，负责配置持久化、日志导出、工具集自检与程序退出清理。
+    /// 主视图模型：聚合五个收发面板（TCP 服务端/客户端、UDP 服务端/客户端、串口），负责配置持久化、日志导出、工具集自检与程序退出清理。
     /// 依赖全部通过构造函数注入，由 Jory.IOC.Container 解析。
     /// </summary>
     public sealed class MainViewModel : PropertyChangedModel
@@ -25,7 +27,8 @@ namespace Jory.CommonDemo.ViewModels
             TcpServerViewModel tcpServer,
             TcpClientViewModel tcpClient,
             UdpServerViewModel udpServer,
-            UdpClientViewModel udpClient)
+            UdpClientViewModel udpClient,
+            SerialPortViewModel serial)
         {
             if (log == null) throw new ArgumentNullException(nameof(log));
             if (options == null) throw new ArgumentNullException(nameof(options));
@@ -38,6 +41,7 @@ namespace Jory.CommonDemo.ViewModels
             TcpClient = tcpClient;
             UdpServer = udpServer;
             UdpClient = udpClient;
+            Serial = serial;
 
             SaveConfigCommand = new RelayCommand(SaveConfig);
             LoadConfigCommand = new RelayCommand(LoadConfig);
@@ -57,6 +61,8 @@ namespace Jory.CommonDemo.ViewModels
         public UdpServerViewModel UdpServer { get; }
 
         public UdpClientViewModel UdpClient { get; }
+
+        public SerialPortViewModel Serial { get; }
 
         public string ResultText
         {
@@ -86,6 +92,7 @@ namespace Jory.CommonDemo.ViewModels
         /// <summary>程序退出前停止全部传输，顺序与启动相反。</summary>
         public void Shutdown()
         {
+            TryStop(Serial.Stop);
             TryStop(TcpClient.Stop);
             TryStop(TcpServer.Stop);
             TryStop(UdpClient.Stop);
@@ -178,6 +185,15 @@ namespace Jory.CommonDemo.ViewModels
                 UdpRemoteHost = UdpServer.RemoteHost,
                 UdpRemotePort = UdpServer.RemotePort,
                 MulticastGroup = UdpServer.MulticastGroup,
+                SerialPortName = Serial.PortName,
+                SerialBaudRate = Serial.BaudRate,
+                SerialDataBits = Serial.DataBits,
+                SerialParity = Serial.SelectedParity == null ? Parity.None : Serial.SelectedParity.Value,
+                SerialStopBits = Serial.SelectedStopBits == null ? StopBits.One : Serial.SelectedStopBits.Value,
+                SerialHandshake = Serial.SelectedHandshake == null ? Handshake.None : Serial.SelectedHandshake.Value,
+                SerialDtrEnable = Serial.DtrEnable,
+                SerialRtsEnable = Serial.RtsEnable,
+                SerialEchoEnabled = Serial.EchoEnabled,
                 Protocol = TcpServer.CurrentMode,
                 ReceiveBufferSize = TcpServer.ReceiveBufferSize,
                 SendAsHex = TcpServer.SendAsHex,
@@ -213,6 +229,34 @@ namespace Jory.CommonDemo.ViewModels
             UdpClient.SendAsHex = options.SendAsHex;
             UdpClient.EchoEnabled = options.EchoEnabled;
             SelectProtocol(UdpClient, options.Protocol);
+
+            if (!string.IsNullOrEmpty(options.SerialPortName))
+            {
+                // 配置里记录的端口可能已拔出：仅在当前枚举结果中存在时才套用，避免打开时才发现不存在
+                if (!Serial.PortNames.Contains(options.SerialPortName)) Serial.PortNames.Add(options.SerialPortName);
+                Serial.PortName = options.SerialPortName;
+            }
+
+            Serial.BaudRate = options.SerialBaudRate;
+            Serial.DataBits = options.SerialDataBits;
+            Serial.DtrEnable = options.SerialDtrEnable;
+            Serial.RtsEnable = options.SerialRtsEnable;
+            Serial.EchoEnabled = options.SerialEchoEnabled;
+            Serial.SelectedParity = SelectOption(Serial.ParityOptions, options.SerialParity);
+            Serial.SelectedStopBits = SelectOption(Serial.StopBitsOptions, options.SerialStopBits);
+            Serial.SelectedHandshake = SelectOption(Serial.HandshakeOptions, options.SerialHandshake);
+            SelectProtocol(Serial, options.Protocol);
+        }
+
+        /// <summary>按枚举值在选项列表里找对应项；找不到时退回第一项，保证下拉框不出现空选。</summary>
+        private static EnumOption<T> SelectOption<T>(IList<EnumOption<T>> options, T value) where T : struct
+        {
+            for (int i = 0; i < options.Count; i++)
+            {
+                if (options[i].Value.Equals(value)) return options[i];
+            }
+
+            return options[0];
         }
 
         private static void SelectProtocol(TransportViewModelBase viewModel, ProtocolMode mode)

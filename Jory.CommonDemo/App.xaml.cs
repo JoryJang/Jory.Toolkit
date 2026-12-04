@@ -32,7 +32,7 @@ namespace Jory.CommonDemo
             MainWindow = window;
             window.Show();
 
-            _viewModel.Log.Info("主界面", "就绪。四个面板可分别测试 TCP/UDP 的客户端与服务端；点击“工具集自检”验证 Jory.Common。");
+            _viewModel.Log.Info("主界面", "就绪。五个面板可分别测试 TCP/UDP 的客户端与服务端以及串口；点击“工具集自检”验证 Jory.Common。");
         }
 
         protected override void OnExit(ExitEventArgs e)

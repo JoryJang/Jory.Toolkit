@@ -1,4 +1,5 @@
 using Jory.CommonDemo.ViewModels;
+using Jory.Communication.Logging;
 using Jory.IOC;
 
 namespace Jory.CommonDemo.Services
@@ -13,7 +14,13 @@ namespace Jory.CommonDemo.Services
         {
             var container = new Container();
 
-            container.RegisterSingleton(new LogHub());
+            var logHub = new LogHub();
+            container.RegisterSingleton(logHub);
+
+            // 库内日志接入界面日志：必须在创建任何通信对象之前设置工厂
+            // （外层命名空间 Jory.Log 与类型同名，这里用完全限定名避免歧义）
+            Jory.Communication.Logging.Log.Factory = new LogHubLoggerFactory(logHub);
+
             container.RegisterSingleton(new ProtocolCodec());
             container.RegisterSingleton(new OptionsStore());
 
@@ -21,6 +28,7 @@ namespace Jory.CommonDemo.Services
             container.RegisterSingleton<TcpClientViewModel>();
             container.RegisterSingleton<UdpServerViewModel>();
             container.RegisterSingleton<UdpClientViewModel>();
+            container.RegisterSingleton<SerialPortViewModel>();
             container.RegisterSingleton<MainViewModel>();
 
             return container;

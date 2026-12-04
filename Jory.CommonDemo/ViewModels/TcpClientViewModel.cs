@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Jory.Common;
@@ -12,16 +10,29 @@ using Jory.CommonDemo.Services;
 using Jory.Communication;
 using Jory.Communication.Sockets;
 
+// System.Diagnostics 也有同名类型，这里明确指向通信库的接收事件参数
+using DataReceivedEventArgs = Jory.Communication.DataReceivedEventArgs;
+
 namespace Jory.CommonDemo.ViewModels
 {
     /// <summary>TCP 客户端面板：连接管理、自动重连、握手负载、RTT 与批量吞吐。</summary>
+    /// <remarks>
+    /// 重构后内核层（<see cref="TcpClientConnection"/>）只负责单次连接，重连策略收敛到
+    /// <see cref="ReconnectManager"/> 一处：本面板用 <see cref="TcpClientComm"/> 表达流式双工连接，
+    /// 勾选"自动重连"时再用管理器包裹它，避免出现两层各自重试的竞态。
+    /// </remarks>
     public sealed class TcpClientViewModel : TransportViewModelBase
     {
         private const string PingPrefix = "PING|";
 
         private readonly DispatcherTimer _refreshTimer;
 
-        private TcpClientConnection _connection;
+        /// <summary>当前连接门面，未运行时为 null</summary>
+        private TcpClientComm _comm;
+
+        /// <summary>当前重连管理器，未启用自动重连时为 null</summary>
+        private ReconnectManager _manager;
+
         private bool _isConnected;
         private string _connectionState = "未连接";
         private string _roundTripText = "-";
@@ -134,7 +145,10 @@ namespace Jory.CommonDemo.ViewModels
         {
             get
             {
-                TcpSession session = _connection == null ? null : _connection.Session;
+                TcpClientComm comm = _comm;
+                if (comm == null) return 0;
+
+                TcpSession session = comm.Session;
                 return session == null ? 0 : session.PendingSendCount;
             }
         }
@@ -144,6 +158,17 @@ namespace Jory.CommonDemo.ViewModels
         public ICommand SendBatchCommand { get; }
 
         public ICommand PingCommand { get; }
+
+        /// <summary>当前服务端端点文本，未连接时回退为界面填写的地址。</summary>
+        private string PeerText
+        {
+            get
+            {
+                TcpClientComm comm = _comm;
+                if (comm != null && comm.ServerEndPoint != null) return comm.ServerEndPoint.ToString();
+                return string.Format("{0}:{1}", Host, Port);
+            }
+        }
 
         public override void Start()
         {
@@ -156,14 +181,11 @@ namespace Jory.CommonDemo.ViewModels
             }
 
             ProtocolMode mode = CurrentMode;
-            Func<IPacketReader> readerFactory = mode == ProtocolMode.Raw
-                ? (Func<IPacketReader>)null
-                : () => Codec.CreatePacketReader(mode);
 
-            TcpClientConnection connection;
+            TcpClientComm comm;
             try
             {
-                connection = new TcpClientConnection(Host, Port, readerFactory);
+                comm = new TcpClientComm(Host, Port);
             }
             catch (Exception ex)
             {
@@ -171,56 +193,94 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            connection.AutoReconnect = AutoReconnect;
-            connection.ConnectTimeout = Math.Max(0, ConnectTimeout);
-            connection.ReconnectDelay = Math.Max(0, ReconnectDelay);
-            connection.ReceiveBufferSize = Math.Max(1024, ReceiveBufferSize);
+            comm.ConnectTimeout = Math.Max(0, ConnectTimeout);
+            comm.ReceiveBufferSize = Math.Max(1024, ReceiveBufferSize);
+
+            // 客户端与服务端现在对称：都通过 PacketReaderFactory 挂分包器
+            if (mode != ProtocolMode.Raw) comm.PacketReaderFactory = () => Codec.CreatePacketReader(mode);
 
             if (SendHelloOnConnect)
             {
                 byte[] hello = ProtocolCodec.ParseInput(HelloText, false);
-                if (hello.Length > 0) connection.ConnectPayload = Codec.Encode(mode, hello);
+                if (hello.Length > 0) comm.ConnectPayload = Codec.Encode(mode, hello);
             }
 
-            connection.Connected += OnConnected;
-            connection.Closed += OnClosed;
-            connection.PacketsReceived += OnPacketsReceived;
-            connection.DataReceived += OnDataReceived;
-            connection.Error += OnClientError;
-            connection.ConnectFailed += OnConnectFailed;
-            connection.RetryScheduled += OnRetryScheduled;
+            comm.DataReceived += OnDataReceived;
+            comm.PacketsReceived += OnPacketsReceived;
+            comm.StateChanged += OnStateChanged;
+            comm.ErrorOccurred += OnCommError;
 
-            _connection = connection;
+            _comm = comm;
             IsRunning = true;
             ConnectionState = "连接中…";
             ServerEndPointText = string.Format("{0}:{1}", Host, Port);
             _refreshTimer.Start();
 
-            Log.Info(Title, string.Format("发起连接 {0}:{1}（{2}，自动重连={3}，超时 {4} ms）",
-                Host, Port, mode.GetDescription(), AutoReconnect, ConnectTimeout));
+            if (AutoReconnect)
+            {
+                int initialDelay = Math.Max(100, ReconnectDelay);
+                var manager = new ReconnectManager(comm)
+                {
+                    InitialDelay = initialDelay,
+                    MaxDelay = Math.Max(1000, initialDelay * 8),
+                    ReconnectDelay = Math.Max(0, ReconnectDelay)
+                };
 
-            connection.Start();
+                manager.Connected += OnManagerConnected;
+                manager.ConnectFailed += OnManagerConnectFailed;
+                _manager = manager;
+
+                Log.Info(Title, string.Format("发起连接 {0}:{1}（{2}，自动重连=开，初始退避 {3} ms）",
+                    Host, Port, mode.GetDescription(), initialDelay));
+
+                ObserveOpen(manager.StartAsync(), true);
+            }
+            else
+            {
+                Log.Info(Title, string.Format("发起连接 {0}:{1}（{2}，自动重连=关，超时 {3} ms）",
+                    Host, Port, mode.GetDescription(), ConnectTimeout));
+
+                ObserveOpen(comm.OpenAsync(), false);
+            }
         }
 
         public override void Stop()
         {
-            TcpClientConnection connection = _connection;
-            _connection = null;
+            ReconnectManager manager = _manager;
+            TcpClientComm comm = _comm;
+            _manager = null;
+            _comm = null;
 
             _refreshTimer.Stop();
 
-            if (connection != null)
+            if (comm != null)
             {
-                connection.Connected -= OnConnected;
-                connection.Closed -= OnClosed;
-                connection.PacketsReceived -= OnPacketsReceived;
-                connection.DataReceived -= OnDataReceived;
-                connection.Error -= OnClientError;
-                connection.ConnectFailed -= OnConnectFailed;
-                connection.RetryScheduled -= OnRetryScheduled;
+                comm.DataReceived -= OnDataReceived;
+                comm.PacketsReceived -= OnPacketsReceived;
+                comm.StateChanged -= OnStateChanged;
+                comm.ErrorOccurred -= OnCommError;
+            }
 
-                connection.Stop();
-                connection.Dispose();
+            if (manager != null)
+            {
+                manager.Connected -= OnManagerConnected;
+                manager.ConnectFailed -= OnManagerConnectFailed;
+
+                // 管理器拥有连接的所有权：Dispose 会停止重连并释放被管理的 TcpClientComm
+                manager.Dispose();
+            }
+            else if (comm != null)
+            {
+                try
+                {
+                    comm.CloseAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn(Title, "关闭连接异常：" + ex.Message);
+                }
+
+                comm.Dispose();
             }
 
             IsRunning = false;
@@ -231,66 +291,110 @@ namespace Jory.CommonDemo.ViewModels
             Log.Info(Title, "已断开并停止自动重连。");
         }
 
-        private void OnConnected(TcpClientConnection connection)
+        /// <summary>连接动作在后台完成，避免首次连接/重试等待阻塞 UI 线程。</summary>
+        private void ObserveOpen(Task openTask, bool managedByReconnect)
         {
-            Post(() =>
+            openTask.ContinueWith(t =>
             {
-                IsConnected = true;
-                ConnectionState = "已连接";
-                ServerEndPointText = connection.ServerEndPoint == null ? "-" : connection.ServerEndPoint.ToString();
-            });
+                if (!t.IsFaulted || !IsRunning) return;
 
-            Log.Info(Title, "连接成功：" + connection.ServerEndPoint);
+                Exception error = t.Exception == null ? null : t.Exception.GetBaseException();
+                Post(() =>
+                {
+                    if (!IsRunning) return;
+                    ConnectionState = "连接失败：" + (error == null ? "未知错误" : error.Message);
+                });
+
+                Log.Error(Title, managedByReconnect ? "自动重连尚未成功，管理器会继续尝试" : "打开连接失败", error);
+            }, TaskScheduler.Default);
         }
 
-        private void OnClosed(TcpClientConnection connection, Exception reason)
+        private void OnStateChanged(object sender, CommState state)
         {
-            Post(() =>
+            var comm = sender as TcpClientComm;
+            if (comm == null) return;
+
+            string endPoint = comm.ServerEndPoint == null ? "-" : comm.ServerEndPoint.ToString();
+            bool waitingReconnect = IsRunning && AutoReconnect;
+
+            switch (state)
             {
-                IsConnected = false;
-                ConnectionState = reason == null ? "已断开" : "断开：" + reason.Message;
+                case CommState.Opening:
+                    Post(() =>
+                    {
+                        IsConnected = false;
+                        ConnectionState = "连接中…";
+                    });
+                    break;
 
-                if (IsRunning && AutoReconnect) ConnectionState += "（等待重连）";
-            });
+                case CommState.Open:
+                    Post(() =>
+                    {
+                        IsConnected = true;
+                        ConnectionState = "已连接";
+                        ServerEndPointText = endPoint;
+                    });
+                    Log.Info(Title, "连接成功：" + endPoint);
+                    break;
 
-            Log.Info(Title, reason == null ? "连接已关闭。" : "连接已关闭：" + reason.Message);
+                case CommState.Faulted:
+                    Post(() =>
+                    {
+                        IsConnected = false;
+                        ConnectionState = "连接失败";
+                    });
+                    break;
+
+                default:
+                    Post(() =>
+                    {
+                        IsConnected = false;
+                        ConnectionState = waitingReconnect ? "已断开（等待重连）" : "已断开";
+                    });
+                    Log.Info(Title, "连接已关闭。");
+                    break;
+            }
         }
 
-        private void OnConnectFailed(TcpClientConnection connection, EndPoint endPoint, SocketError error, int attempt)
+        private void OnManagerConnected(object sender, ReconnectManager manager)
         {
-            Post(() => ConnectionState = string.Format("第 {0} 次连接失败：{1}", attempt, error));
-            Log.Warn(Title, string.Format("第 {0} 次连接 {1} 失败：{2}", attempt, endPoint, error));
+            Log.Info(Title, "重连管理器已建立连接，开始正常收发。");
         }
 
-        private void OnRetryScheduled(TcpClientConnection connection, EndPoint endPoint, int attempt, int delay)
+        private void OnManagerConnectFailed(object sender, CommErrorEventArgs e)
         {
-            Post(() => ConnectionState = string.Format("第 {0} 次重连将在 {1} ms 后发起", attempt + 1, delay));
-            Log.Info(Title, string.Format("已安排第 {0} 次重连，延迟 {1} ms，目标 {2}", attempt + 1, delay, endPoint));
+            var manager = sender as ReconnectManager;
+            int attempts = manager == null ? 0 : manager.AttemptCount;
+
+            Post(() => ConnectionState = string.Format("第 {0} 次连接失败，等待退避", attempts));
+            Log.Warn(Title, string.Format("第 {0} 次连接失败：{1}", attempts, e.Error.Message));
         }
 
-        private void OnClientError(TcpClientConnection connection, Exception exception)
+        private void OnCommError(object sender, CommErrorEventArgs e)
         {
-            Log.Error(Title, "客户端异常", exception);
+            Log.Error(Title, "客户端异常", e.Error);
         }
 
-        private void OnPacketsReceived(TcpClientConnection connection, IList<byte[]> packets)
+        private void OnPacketsReceived(object sender, SessionPacketsEventArgs e)
         {
-            for (int i = 0; i < packets.Count; i++)
+            string peer = PeerText;
+
+            for (int i = 0; i < e.Packets.Count; i++)
             {
-                byte[] packet = packets[i];
+                byte[] packet = e.Packets[i];
                 CountReceive(packet.Length);
-                LogFrame("RX", packet);
+                LogFrame("RX", packet, peer);
                 HandlePingReply(packet);
             }
         }
 
-        private void OnDataReceived(TcpClientConnection connection, byte[] data)
+        private void OnDataReceived(object sender, DataReceivedEventArgs e)
         {
             if (CurrentMode != ProtocolMode.Raw) return;
 
-            CountReceive(data.Length);
-            if (LogRawChunks) LogFrame("RX(RAW)", data);
-            HandlePingReply(data);
+            CountReceive(e.Data.Length);
+            if (LogRawChunks) LogFrame("RX(RAW)", e.Data, PeerText);
+            HandlePingReply(e.Data);
         }
 
         private void HandlePingReply(byte[] payload)
@@ -317,8 +421,6 @@ namespace Jory.CommonDemo.ViewModels
 
         private void Send()
         {
-            if (!EnsureConnection()) return;
-
             byte[] frame = BuildFrame();
             if (frame.Length == 0)
             {
@@ -326,36 +428,39 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            if (_connection.Send(frame))
+            string reason;
+            if (TrySend(frame, out reason))
             {
                 CountSend(frame.Length);
-                LogFrame("TX", frame);
+                LogFrame("TX", frame, PeerText);
             }
             else
             {
-                Log.Warn(Title, "连接不可用，发送被丢弃。");
+                Log.Warn(Title, "发送被丢弃：" + reason);
             }
         }
 
         private void SendPing()
         {
-            if (!EnsureConnection()) return;
-
             long stamp = Stopwatch.GetTimestamp();
             byte[] payload = Encoding.UTF8.GetBytes(PingPrefix + stamp);
             byte[] frame = Codec.Encode(CurrentMode, payload);
 
-            if (_connection.Send(frame))
+            string reason;
+            if (TrySend(frame, out reason))
             {
                 CountSend(frame.Length);
+                LogFrame("TX(PING)", payload, PeerText);
                 Log.Info(Title, "已发送 Ping，等待服务端回显…");
+            }
+            else
+            {
+                Log.Warn(Title, "Ping 发送被丢弃：" + reason);
             }
         }
 
         private void SendBatch()
         {
-            if (!EnsureConnection()) return;
-
             int count = Math.Max(1, BatchCount);
             byte[] frame = BuildFrame();
             if (frame.Length == 0)
@@ -365,44 +470,63 @@ namespace Jory.CommonDemo.ViewModels
             }
 
             int accepted = 0;
+            string lastReason = null;
             double totalMs = StopwatchHelper.Measure(() =>
             {
                 for (int i = 0; i < count; i++)
                 {
-                    if (_connection.Send(frame)) accepted++;
+                    string reason;
+                    if (TrySend(frame, out reason)) accepted++;
+                    else lastReason = reason;
                 }
             });
 
             CountSend(accepted, (long)frame.Length * accepted);
+            if (accepted > 0) LogFrame("TX(批量)", frame, string.Format("{0} 帧 → {1}", accepted, PeerText));
 
             double perFrame = accepted == 0 ? 0 : totalMs / accepted;
             double throughput = totalMs <= 0 ? 0 : accepted * 1000.0 / totalMs;
 
-            Log.Info(Title, string.Format("批量入队 {0} 帧，耗时 {1:F3} ms，平均 {2:F4} ms/帧，理论吞吐 {3:F0} 帧/秒",
-                accepted, totalMs, perFrame, throughput));
+            Log.Info(Title, string.Format("批量入队 {0}/{1} 帧，耗时 {2:F3} ms，平均 {3:F4} ms/帧，理论吞吐 {4:F0} 帧/秒",
+                accepted, count, totalMs, perFrame, throughput));
+
+            if (accepted < count && lastReason != null) Log.Warn(Title, "部分帧未入队：" + lastReason);
         }
 
-        private bool EnsureConnection()
+        /// <summary>把整帧交给门面入队；返回 false 时通过 reason 说明原因。</summary>
+        private bool TrySend(byte[] frame, out string reason)
         {
-            TcpClientConnection connection = _connection;
-            if (connection == null || !connection.IsConnected)
+            reason = null;
+
+            TcpClientComm comm = _comm;
+            if (comm == null || !comm.IsOpen)
             {
-                Log.Warn(Title, "尚未连接，请先点击“连接”。");
+                reason = "尚未连接，请先点击“连接”。";
                 return false;
             }
 
-            return true;
+            try
+            {
+                // 门面的 SendAsync 语义是"已入队"，内核同步完成，这里不会长时间阻塞
+                comm.SendAsync(frame).GetAwaiter().GetResult();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                reason = ex.Message;
+                return false;
+            }
         }
 
         private void OnRefreshTick(object sender, EventArgs e)
         {
             OnPropertyChanged("PendingSendCount");
 
-            if (_connection != null)
-            {
-                bool connected = _connection.IsConnected;
-                if (connected != IsConnected) IsConnected = connected;
-            }
+            TcpClientComm comm = _comm;
+            if (comm == null) return;
+
+            bool connected = comm.IsConnected;
+            if (connected != IsConnected) IsConnected = connected;
         }
     }
 }

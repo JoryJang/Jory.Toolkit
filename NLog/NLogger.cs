@@ -26,6 +26,9 @@ namespace Jory.Log
         /// <summary>单个日志文件最大大小（字节），默认 5MB</summary>
         private const int ArchiveAboveSize = 5 * 1024 * 1024;
 
+        /// <summary>最多保留的归档文件数量，防止异常刷屏把磁盘写满（20 × 5MB ≈ 100MB）</summary>
+        private const int MaxArchiveFiles = 20;
+
         /// <summary>异步写入队列最大容量</summary>
         private const int AsyncQueueLimit = 10240;
 
@@ -200,6 +203,7 @@ namespace Jory.Log
                 // 归档配置：文件超过 ArchiveAboveSize 时按序号归档
                 ArchiveFileName = "${basedir}/Logs/" + namePrefix + "${shortdate}-${level}.log",
                 ArchiveAboveSize = ArchiveAboveSize,
+                MaxArchiveFiles = MaxArchiveFiles,
                 ArchiveSuffixFormat = "_{0:000}",
 
                 // 允许多进程并发写入同一文件

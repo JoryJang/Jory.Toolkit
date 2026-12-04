@@ -1,13 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Threading;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Jory.Common;
 using Jory.CommonDemo.Models;
 using Jory.CommonDemo.Services;
-using Jory.Communication.Sockets;
+using Jory.Communication;
 
 namespace Jory.CommonDemo.ViewModels
 {
@@ -15,11 +17,43 @@ namespace Jory.CommonDemo.ViewModels
     /// UDP 面板基类：Open/Close、收发、广播、组播、固定远端。
     /// 服务端与客户端共用同一份逻辑，仅默认端口与界面差异由 <see cref="IsServer"/> 决定。
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 使用统一门面层 <see cref="UdpComm"/>：绑定本地端口即 <see cref="CommState.Open"/>，
+    /// 收发走 <see cref="UdpComm.SendToAsync"/> / <see cref="UdpComm.SendAsync"/>，
+    /// 收发失败（含数据报被截断）统一经 <see cref="IComm.ErrorOccurred"/> 上报。
+    /// </para>
+    /// <para>
+    /// 门面层把"固定远端"设计为构造期参数（打开即确定对端），所以界面上的"固定/解除固定"通过重建实例实现：
+    /// 沿用当前本地端口重新绑定，并自动重放组播成员关系。重建瞬间会丢弃尚未发出的积压数据报。
+    /// </para>
+    /// </remarks>
     public abstract class UdpViewModelBase : TransportViewModelBase
     {
+        /// <summary>单个 UDP 数据报上限（IPv4 65507 字节），门面层未暴露该常量</summary>
+        private const int MaxDatagramSize = 65507;
+
+        /// <summary>自身端点告警的最小间隔，避免死循环时把日志刷爆</summary>
+        private static readonly TimeSpan SelfEndPointWarnInterval = TimeSpan.FromSeconds(2);
+
+        /// <summary>本机 IPv4 地址缓存：判断“对端是否就是自己”时使用</summary>
+        private static readonly Lazy<IPAddress[]> LocalAddresses =
+            new Lazy<IPAddress[]>(CollectLocalAddresses, LazyThreadSafetyMode.ExecutionAndPublication);
+
         private readonly DispatcherTimer _refreshTimer;
 
-        private UdpEndpoint _endpoint;
+        /// <summary>上一次“发送目标是自己”的告警时间</summary>
+        private DateTime _lastSelfWarnUtc = DateTime.MinValue;
+
+        /// <summary>上一次“跳过自身回显”的告警时间</summary>
+        private DateTime _lastSelfEchoWarnUtc = DateTime.MinValue;
+
+        /// <summary>当前 UDP 门面，未运行时为 null</summary>
+        private UdpComm _comm;
+
+        /// <summary>当前已加入的组播组，重建端点后用于自动恢复</summary>
+        private IPAddress _joinedGroup;
+
         private string _localInfo = "未打开";
         private string _lastPeer = "-";
         private string _multicastState = "未加入组播组";
@@ -131,7 +165,11 @@ namespace Jory.CommonDemo.ViewModels
 
         public int PendingSendCount
         {
-            get { return _endpoint == null ? 0 : _endpoint.PendingSendCount; }
+            get
+            {
+                UdpComm comm = _comm;
+                return comm == null ? 0 : comm.PendingSendCount;
+            }
         }
 
         public ICommand SendCommand { get; }
@@ -163,35 +201,23 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            var endpoint = new UdpEndpoint(new IPEndPoint(address, LocalPort))
-            {
-                ReceiveBufferSize = Math.Max(512, ReceiveBufferSize),
-                EnableBroadcast = EnableBroadcast,
-                ReuseAddress = ReuseAddress,
-                EnableMulticastLoopback = true
-            };
-
-            endpoint.DatagramReceived += OnDatagramReceived;
-            endpoint.SendFailed += OnSendFailed;
-            endpoint.ReceiveFailed += OnReceiveFailed;
-            endpoint.Error += OnEndpointError;
-            endpoint.Closed += OnEndpointClosed;
-
+            UdpComm comm = CreateComm(new IPEndPoint(address, LocalPort), null);
             try
             {
-                endpoint.Open();
+                comm.OpenAsync().GetAwaiter().GetResult();
             }
             catch (Exception ex)
             {
                 Log.Error(Title, "打开 UDP 端点失败", ex);
-                endpoint.Dispose();
+                comm.Dispose();
                 return;
             }
 
-            _endpoint = endpoint;
+            _comm = comm;
+            _joinedGroup = null;
             IsRunning = true;
             IsConnected = false;
-            LocalInfo = endpoint.LocalEndPoint.ToString();
+            LocalInfo = comm.LocalEndPoint.ToString();
             _refreshTimer.Start();
 
             Log.Info(Title, string.Format("端点已打开：{0}（广播={1}，端口复用={2}，接收缓冲 {3} 字节）",
@@ -200,21 +226,16 @@ namespace Jory.CommonDemo.ViewModels
 
         public override void Stop()
         {
-            UdpEndpoint endpoint = _endpoint;
-            _endpoint = null;
+            UdpComm comm = _comm;
+            _comm = null;
+            _joinedGroup = null;
 
             _refreshTimer.Stop();
 
-            if (endpoint != null)
+            if (comm != null)
             {
-                endpoint.DatagramReceived -= OnDatagramReceived;
-                endpoint.SendFailed -= OnSendFailed;
-                endpoint.ReceiveFailed -= OnReceiveFailed;
-                endpoint.Error -= OnEndpointError;
-                endpoint.Closed -= OnEndpointClosed;
-
-                endpoint.Close();
-                endpoint.Dispose();
+                Detach(comm);
+                comm.Dispose();
             }
 
             IsRunning = false;
@@ -228,10 +249,17 @@ namespace Jory.CommonDemo.ViewModels
 
         public void Send()
         {
-            if (!EnsureEndpoint()) return;
+            if (!EnsureComm()) return;
 
             IPEndPoint remote;
             if (!TryResolveRemote(out remote)) return;
+
+            EndPoint fixedRemote = _comm.RemoteEndPoint;
+            if (fixedRemote != null && !fixedRemote.Equals(remote))
+            {
+                Log.Warn(Title, "已固定远端 " + fixedRemote + "，发送目标必须与该端点一致；请先“解除固定”。");
+                return;
+            }
 
             byte[] payload = ProtocolCodec.ParseInput(SendText, SendAsHex);
             SendPayload(payload, remote, null);
@@ -239,11 +267,17 @@ namespace Jory.CommonDemo.ViewModels
 
         public void SendBroadcast()
         {
-            if (!EnsureEndpoint()) return;
+            if (!EnsureComm()) return;
 
             if (!EnableBroadcast)
             {
                 Log.Warn(Title, "未启用广播（需在打开前勾选“允许广播”并重新打开）。");
+                return;
+            }
+
+            if (_comm.RemoteEndPoint != null)
+            {
+                Log.Warn(Title, "已固定远端，无法广播；请先“解除固定”。");
                 return;
             }
 
@@ -254,35 +288,36 @@ namespace Jory.CommonDemo.ViewModels
 
         public void ConnectRemote()
         {
-            if (!EnsureEndpoint()) return;
+            if (!EnsureComm()) return;
 
             IPEndPoint remote;
             if (!TryResolveRemote(out remote)) return;
 
-            try
+            if (IsSelfEndPoint(remote))
             {
-                _endpoint.Connect(remote);
-                IsConnected = true;
-                Log.Info(Title, "已固定远端：" + remote + "（此后无参发送只发往该端点）");
+                Log.Warn(Title, string.Format("远端 {0} 就是本机自身的监听端点，固定后会形成自收自发，已取消。", remote));
+                return;
             }
-            catch (Exception ex)
-            {
-                Log.Error(Title, "连接固定远端失败", ex);
-            }
+
+            if (!Reopen(remote)) return;
+
+            IsConnected = true;
+            Log.Info(Title, "已固定远端：" + remote + "（此后无参发送只发往该端点，且只接收该端点的数据报）");
         }
 
         public void DisconnectRemote()
         {
-            if (_endpoint == null) return;
+            if (_comm == null) return;
 
-            _endpoint.Disconnect();
+            if (!Reopen(null)) return;
+
             IsConnected = false;
             Log.Info(Title, "已解除固定远端，可向任意端点发送。");
         }
 
         public void JoinMulticast()
         {
-            if (!EnsureEndpoint()) return;
+            if (!EnsureComm()) return;
 
             IPAddress group;
             if (!IPAddress.TryParse(MulticastGroup, out group))
@@ -293,7 +328,8 @@ namespace Jory.CommonDemo.ViewModels
 
             try
             {
-                _endpoint.JoinMulticastGroup(group);
+                _comm.JoinMulticastGroup(group);
+                _joinedGroup = group;
                 MulticastState = "已加入 " + group;
                 Log.Info(Title, "已加入组播组 " + group + "（同机多实例测试需勾选端口复用）");
             }
@@ -305,7 +341,7 @@ namespace Jory.CommonDemo.ViewModels
 
         public void LeaveMulticast()
         {
-            if (_endpoint == null) return;
+            if (_comm == null) return;
 
             IPAddress group;
             if (!IPAddress.TryParse(MulticastGroup, out group))
@@ -316,7 +352,8 @@ namespace Jory.CommonDemo.ViewModels
 
             try
             {
-                _endpoint.LeaveMulticastGroup(group);
+                _comm.LeaveMulticastGroup(group);
+                if (_joinedGroup != null && _joinedGroup.Equals(group)) _joinedGroup = null;
                 MulticastState = "未加入组播组";
                 Log.Info(Title, "已退出组播组 " + group);
             }
@@ -324,6 +361,92 @@ namespace Jory.CommonDemo.ViewModels
             {
                 Log.Error(Title, "退出组播组失败", ex);
             }
+        }
+
+        /// <summary>
+        /// 以新的固定远端重建端点：门面层把对端作为构造参数，运行期只能靠重建切换。
+        /// 本地端口沿用当前实际端口，组播成员关系在重建后自动恢复。
+        /// </summary>
+        /// <param name="defaultRemote">新的固定远端，为 null 表示解除固定</param>
+        /// <returns>重建并成功打开时为 true</returns>
+        private bool Reopen(IPEndPoint defaultRemote)
+        {
+            UdpComm old = _comm;
+            if (old == null) return false;
+
+            IPEndPoint local = old.LocalEndPoint;
+
+            IPAddress address;
+            if (!IPAddress.TryParse(BindAddress, out address)) address = local.Address;
+
+            Detach(old);
+            old.Dispose();
+
+            UdpComm comm = CreateComm(new IPEndPoint(address, local.Port), defaultRemote);
+            try
+            {
+                comm.OpenAsync().GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                Log.Error(Title, "重建 UDP 端点失败（本地端口 " + local.Port + " 可能已被占用）", ex);
+                comm.Dispose();
+
+                _comm = null;
+                IsRunning = false;
+                IsConnected = false;
+                LocalInfo = "未打开";
+                return false;
+            }
+
+            _comm = comm;
+            LocalInfo = comm.LocalEndPoint.ToString();
+            RestoreMulticast();
+
+            Log.Info(Title, string.Format("端点已重建：{0}，固定远端={1}",
+                LocalInfo, defaultRemote == null ? "无" : defaultRemote.ToString()));
+            return true;
+        }
+
+        /// <summary>重建端点后按需重新加入原组播组，避免切换固定远端时静默失去组播接收。</summary>
+        private void RestoreMulticast()
+        {
+            if (_joinedGroup == null || _comm == null) return;
+
+            try
+            {
+                _comm.JoinMulticastGroup(_joinedGroup);
+                Log.Info(Title, "重建后已自动重新加入组播组 " + _joinedGroup);
+            }
+            catch (Exception ex)
+            {
+                MulticastState = "未加入组播组";
+                Log.Error(Title, "重建后重新加入组播组失败", ex);
+            }
+        }
+
+        /// <summary>创建并挂接事件的门面实例；打开之前设置缓冲区与套接字选项。</summary>
+        private UdpComm CreateComm(IPEndPoint localEndPoint, IPEndPoint defaultRemote)
+        {
+            var comm = new UdpComm(localEndPoint, defaultRemote)
+            {
+                ReceiveBufferSize = Math.Max(512, ReceiveBufferSize),
+                EnableBroadcast = EnableBroadcast,
+                ReuseAddress = ReuseAddress
+            };
+
+            comm.DatagramReceived += OnDatagramReceived;
+            comm.StateChanged += OnCommStateChanged;
+            comm.ErrorOccurred += OnCommError;
+
+            return comm;
+        }
+
+        private void Detach(UdpComm comm)
+        {
+            comm.DatagramReceived -= OnDatagramReceived;
+            comm.StateChanged -= OnCommStateChanged;
+            comm.ErrorOccurred -= OnCommError;
         }
 
         private void SendPayload(byte[] payload, IPEndPoint remote, string tag)
@@ -334,27 +457,40 @@ namespace Jory.CommonDemo.ViewModels
                 return;
             }
 
-            if (payload.Length > UdpEndpoint.MaxDatagramSize)
+            if (payload.Length > MaxDatagramSize)
             {
                 Log.Warn(Title, string.Format("负载 {0} 字节超过单个数据报上限 {1} 字节。",
-                    payload.Length, UdpEndpoint.MaxDatagramSize));
+                    payload.Length, MaxDatagramSize));
+                return;
+            }
+
+            if (IsSelfEndPoint(remote))
+            {
+                WarnSelfTarget(remote);
+                return;
+            }
+
+            UdpComm comm = _comm;
+            if (comm == null || !comm.IsOpen)
+            {
+                Log.Warn(Title, "端点尚未打开。");
                 return;
             }
 
             try
             {
-                bool sent = _endpoint.IsConnected && _endpoint.RemoteEndPoint != null
-                    ? _endpoint.Send(payload)
-                    : _endpoint.Send(payload, remote);
-
-                if (!sent)
+                // 已固定远端且目标一致时走无参发送，否则显式指定目标端点
+                if (comm.RemoteEndPoint != null && comm.RemoteEndPoint.Equals(remote))
                 {
-                    Log.Warn(Title, "发送队列已满或端点已关闭，数据报被丢弃。");
-                    return;
+                    comm.SendAsync(payload).GetAwaiter().GetResult();
+                }
+                else
+                {
+                    comm.SendToAsync(payload, remote).GetAwaiter().GetResult();
                 }
 
                 CountSend(payload.Length);
-                LogFrame((tag == null ? "TX → " : "TX(" + tag + ") → ") + remote, payload);
+                LogFrame(tag == null ? "TX" : "TX(" + tag + ")", payload, remote.ToString());
             }
             catch (Exception ex)
             {
@@ -362,61 +498,140 @@ namespace Jory.CommonDemo.ViewModels
             }
         }
 
-        private void OnDatagramReceived(UdpEndpoint endpoint, UdpPacket packet)
+        private void OnDatagramReceived(object sender, DatagramReceivedEventArgs e)
         {
-            CountReceive(packet.Length);
+            byte[] payload = e.Payload;
+            var remote = e.RemoteEndPoint as IPEndPoint;
 
-            Post(() => LastPeer = packet.RemoteEndPoint == null ? "-" : packet.RemoteEndPoint.ToString());
+            CountReceive(payload.Length);
+            Post(() => LastPeer = remote == null ? "-" : remote.ToString());
+            LogFrame("RX", payload, remote == null ? "-" : remote.ToString());
 
-            LogFrame("RX ← " + packet.RemoteEndPoint + (packet.Truncated ? "（已截断）" : string.Empty), packet.Payload);
+            if (!EchoEnabled || remote == null) return;
 
-            if (!EchoEnabled) return;
-
-            try
+            // 自己发出的数据报会回环到本机端点（发给自己的端口 / 广播副本）：
+            // 再回显给同一个端点就变成“收到即回、回完又收到”的自激循环，必须跳过
+            if (IsSelfEndPoint(remote))
             {
-                if (endpoint.Send(packet))
-                {
-                    CountSend(packet.Length);
-                    LogFrame("TX(ECHO) → " + packet.RemoteEndPoint, packet.Payload);
-                }
+                WarnSelfEcho(remote);
+                return;
             }
-            catch (Exception ex)
-            {
-                Log.Error(Title, "回发数据报失败", ex);
-            }
+
+            SendPayload(payload, remote, "ECHO");
         }
 
-        private void OnSendFailed(UdpEndpoint endpoint, EndPoint remote, SocketError error)
+        private void OnCommStateChanged(object sender, CommState state)
         {
-            Log.Warn(Title, string.Format("数据报发送失败 → {0}：{1}", remote, error));
-        }
+            if (state != CommState.Closed) return;
+            if (!ReferenceEquals(sender, _comm)) return;
 
-        private void OnReceiveFailed(UdpEndpoint endpoint, EndPoint remote, SocketError error)
-        {
-            Log.Warn(Title, string.Format("数据报接收失败 ← {0}：{1}", remote, error));
-        }
-
-        private void OnEndpointError(UdpEndpoint endpoint, Exception exception)
-        {
-            Log.Error(Title, "端点异常", exception);
-        }
-
-        private void OnEndpointClosed(UdpEndpoint endpoint, Exception reason)
-        {
             Post(() =>
             {
                 IsRunning = false;
                 IsConnected = false;
+                LocalInfo = "未打开";
             });
 
-            Log.Info(Title, reason == null ? "端点已关闭。" : "端点被关闭：" + reason.Message);
+            Log.Info(Title, "端点已被关闭。");
         }
 
-        private bool EnsureEndpoint()
+        private void OnCommError(object sender, CommErrorEventArgs e)
         {
-            if (_endpoint != null && IsRunning) return true;
+            // 发送失败、接收失败与被截断的数据报都会走到这里
+            Log.Error(Title, "端点异常", e.Error);
+        }
+
+        private bool EnsureComm()
+        {
+            if (_comm != null && IsRunning) return true;
             Log.Warn(Title, "端点尚未打开。");
             return false;
+        }
+
+        /// <summary>
+        /// 判断目标端点是否就是自己当前的监听端点（同端口 + 本机地址）。
+        /// 向这种端点发送会立刻被自己收到，配合“立即回显”即形成自激循环。
+        /// </summary>
+        private bool IsSelfEndPoint(IPEndPoint remote)
+        {
+            if (remote == null) return false;
+
+            UdpComm comm = _comm;
+            IPEndPoint local = comm == null ? null : comm.LocalEndPoint;
+            if (local == null) return false;
+
+            if (remote.Port != local.Port) return false;
+
+            return IsLocalAddress(remote.Address);
+        }
+
+        private static bool IsLocalAddress(IPAddress address)
+        {
+            if (address == null) return false;
+            if (IPAddress.IsLoopback(address)) return true;
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any)) return true;
+
+            IPAddress[] locals = LocalAddresses.Value;
+            for (int i = 0; i < locals.Length; i++)
+            {
+                if (locals[i].Equals(address)) return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>枚举本机所有 IPv4 地址（含回环），用于识别“发给自己”的数据报。</summary>
+        private static IPAddress[] CollectLocalAddresses()
+        {
+            var list = new List<IPAddress> { IPAddress.Loopback, IPAddress.Any };
+
+            try
+            {
+                NetworkInterface[] interfaces = NetworkInterface.GetAllNetworkInterfaces();
+                for (int i = 0; i < interfaces.Length; i++)
+                {
+                    NetworkInterface adapter = interfaces[i];
+                    if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+
+                    UnicastIPAddressInformationCollection addresses = adapter.GetIPProperties().UnicastAddresses;
+                    for (int j = 0; j < addresses.Count; j++)
+                    {
+                        IPAddress address = addresses[j].Address;
+                        if (address.AddressFamily != AddressFamily.InterNetwork) continue;
+                        if (!list.Contains(address)) list.Add(address);
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // 枚举网卡失败时退化为“只认回环地址”，不影响正常收发
+            }
+
+            return list.ToArray();
+        }
+
+        /// <summary>发送目标是自身端点：拦截并按 2 秒间隔提示，避免循环时刷屏。</summary>
+        private void WarnSelfTarget(IPEndPoint remote)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now - _lastSelfWarnUtc < SelfEndPointWarnInterval) return;
+            _lastSelfWarnUtc = now;
+
+            Log.Warn(Title, string.Format(
+                "目标 {0} 就是本机自身的监听端点，发出去会立刻被自己收到并回显，形成自激循环，已拦截；请改成其他端口/主机，或先关闭“立即回显”。",
+                remote));
+        }
+
+        /// <summary>收到来自自身端点的数据报：跳过回显，并按 2 秒间隔提示。</summary>
+        private void WarnSelfEcho(IPEndPoint remote)
+        {
+            DateTime now = DateTime.UtcNow;
+            if (now - _lastSelfEchoWarnUtc < SelfEndPointWarnInterval) return;
+            _lastSelfEchoWarnUtc = now;
+
+            Log.Warn(Title, string.Format(
+                "数据报来自本机自身端点 {0}（自己发给自己的），已跳过回显以避免自激循环；如需测试收发请用对端端口或另一台主机。",
+                remote));
         }
 
         private bool TryResolveRemote(out IPEndPoint remote)
@@ -459,9 +674,10 @@ namespace Jory.CommonDemo.ViewModels
         {
             OnPropertyChanged("PendingSendCount");
 
-            if (_endpoint == null) return;
+            UdpComm comm = _comm;
+            if (comm == null) return;
 
-            bool connected = _endpoint.IsConnected;
+            bool connected = comm.RemoteEndPoint != null;
             if (connected != IsConnected) IsConnected = connected;
         }
     }

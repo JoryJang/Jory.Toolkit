@@ -97,6 +97,12 @@ namespace Jory.Communication
             set { _inner.MaxPendingSendCount = value; }
         }
 
+        /// <summary>待发送队列中的数据报数量（不含正在发送的一个），用于观测积压</summary>
+        public int PendingSendCount
+        {
+            get { return _inner.PendingSendCount; }
+        }
+
         /// <summary>调用方附加的业务数据</summary>
         public object Tag
         {

@@ -1,4 +1,5 @@
 using System;
+using System.IO.Ports;
 
 namespace Jory.CommonDemo.Models
 {
@@ -16,6 +17,9 @@ namespace Jory.CommonDemo.Models
             UdpRemoteHost = "127.0.0.1";
             UdpRemotePort = 9001;
             MulticastGroup = "239.255.0.1";
+            SerialPortName = string.Empty;
+            SerialBaudRate = 115200;
+            SerialDataBits = 8;
             Protocol = ProtocolMode.Line;
             ReceiveBufferSize = 8192;
             SendAsHex = false;
@@ -39,6 +43,25 @@ namespace Jory.CommonDemo.Models
         public int UdpRemotePort { get; set; }
 
         public string MulticastGroup { get; set; }
+
+        /// <summary>串口名，如 COM3</summary>
+        public string SerialPortName { get; set; }
+
+        public int SerialBaudRate { get; set; }
+
+        public int SerialDataBits { get; set; }
+
+        public Parity SerialParity { get; set; }
+
+        public StopBits SerialStopBits { get; set; }
+
+        public Handshake SerialHandshake { get; set; }
+
+        public bool SerialDtrEnable { get; set; }
+
+        public bool SerialRtsEnable { get; set; }
+
+        public bool SerialEchoEnabled { get; set; }
 
         public ProtocolMode Protocol { get; set; }
 
