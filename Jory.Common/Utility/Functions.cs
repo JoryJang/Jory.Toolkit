@@ -170,28 +170,53 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 判断字符串是否为十六进制序列，允许 "0x"/"0X" 前缀，前缀后至少一位。
-        /// 不接受空格、连字符等分隔符。
+        /// 判断字符串是否为十六进制序列。
+        /// 采用统一清洗规则：忽略所有空白字符与连字符“-”，允许 "0x"/"0X" 前缀，前缀后至少一位十六进制数字。
         /// </summary>
         /// <param name="value">待判断的字符串。</param>
         /// <returns>合法返回 true；null、空串、仅前缀或含非十六进制字符返回 false。</returns>
         public static bool IsHexSequence(string value)
         {
+            string normalized;
+            return TryNormalizeHex(value, out normalized);
+        }
+
+        /// <summary>
+        /// 统一的十六进制清洗规则，IsHexSequence / HexToBytes / HexToBinaryString 共用：
+        /// 忽略所有空白字符与连字符“-”，允许可选的 "0x"/"0X" 前缀，
+        /// 剩余部分必须全部为十六进制数字且至少一位。
+        /// </summary>
+        /// <param name="value">待清洗的字符串。</param>
+        /// <param name="normalized">清洗结果：去除分隔符与前缀后的十六进制数字串（可能为奇数位）。</param>
+        /// <returns>符合统一规则返回 true；null、空串、仅前缀或含非法字符返回 false。</returns>
+        private static bool TryNormalizeHex(string value, out string normalized)
+        {
+            normalized = null;
             if (string.IsNullOrEmpty(value)) return false;
 
+            StringBuilder sb = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                if (char.IsWhiteSpace(c) || c == '-')
+                    continue;
+
+                sb.Append(c);
+            }
+
             int startIndex = 0;
-            if (value.Length >= 2 && value[0] == '0' && (value[1] == 'x' || value[1] == 'X'))
+            if (sb.Length >= 2 && sb[0] == '0' && (sb[1] == 'x' || sb[1] == 'X'))
             {
                 startIndex = 2;
             }
 
-            if (startIndex >= value.Length) return false;
+            if (startIndex >= sb.Length) return false;
 
-            for (int i = startIndex; i < value.Length; i++)
+            for (int i = startIndex; i < sb.Length; i++)
             {
-                if (!IsHexDigit(value[i])) return false;
+                if (!IsHexDigit(sb[i])) return false;
             }
 
+            normalized = sb.ToString(startIndex, sb.Length - startIndex);
             return true;
         }
 
@@ -634,24 +659,27 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 十六进制字符串转换成二进制字符串
+        /// 十六进制字符串转换成二进制字符串。解析规则与 <see cref="HexToBytes"/> 一致（统一清洗规则：
+        /// 忽略空白与连字符、允许 0x/0X 前缀），奇数位时左补 0，非法输入返回空串。
         /// </summary>
         /// <param name="dataHex">16进制字符串</param>
         /// <returns></returns>
         public static string HexToBinaryString(string dataHex)
         {
-            if (string.IsNullOrEmpty(dataHex)) return "";
+            string normalized;
+            if (!TryNormalizeHex(dataHex, out normalized)) return "";
 
-            dataHex = dataHex.Replace(" ", "").Replace("-", "");
-            StringBuilder sb = new StringBuilder(dataHex.Length * 4);
-
-            for (int i = 0; i < dataHex.Length; i += 2)
+            if (normalized.Length % 2 != 0)
             {
-                if (i + 2 > dataHex.Length) break;
+                normalized = "0" + normalized;
+            }
 
-                string strByte = dataHex.Substring(i, 2);
-                int iValue = Convert.ToInt32(strByte, 16);
-                sb.Append(Convert.ToString(iValue, 2).PadLeft(8, '0')); // 使用 PadLeft 替代 while 循环
+            StringBuilder sb = new StringBuilder(normalized.Length * 4);
+
+            for (int i = 0; i < normalized.Length; i += 2)
+            {
+                int iValue = Convert.ToInt32(normalized.Substring(i, 2), 16);
+                sb.Append(Convert.ToString(iValue, 2).PadLeft(8, '0'));
             }
             return sb.ToString();
         }
@@ -668,52 +696,29 @@ namespace Jory.Common
         }
 
         /// <summary>
-        /// 将十六进制字符串解析为字节数组。忽略空格与连字符，允许 "0x"/"0X" 前缀，
+        /// 将十六进制字符串解析为字节数组。采用统一清洗规则（与 <see cref="IsHexSequence"/> 一致）：
+        /// 忽略所有空白字符与连字符“-”，允许 "0x"/"0X" 前缀，
         /// 有效位数为奇数时在有效内容前补 0。
         /// </summary>
         /// <param name="hex">十六进制字符串。</param>
         /// <returns>解析出的字节数组；空输入、仅前缀或含非法字符时返回空数组。</returns>
         public static byte[] HexToBytes(string hex)
         {
-            if (string.IsNullOrEmpty(hex))
+            string normalized;
+            if (!TryNormalizeHex(hex, out normalized))
             {
                 return new byte[0];
             }
 
-            hex = hex.Replace(" ", "").Replace("-", "");
-
-            int startIndex = 0;
-            if (hex.Length >= 2 && hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X'))
+            if (normalized.Length % 2 != 0)
             {
-                startIndex = 2;
+                normalized = "0" + normalized;
             }
 
-            int effectiveLength = hex.Length - startIndex;
-            if (effectiveLength <= 0)
+            byte[] buff = new byte[normalized.Length / 2];
+            for (int i = 0; i < normalized.Length; i += 2)
             {
-                return new byte[0];
-            }
-
-            if (effectiveLength % 2 != 0)
-            {
-                hex = hex.Insert(startIndex, "0");
-                effectiveLength++;
-            }
-
-            byte[] buff = new byte[effectiveLength / 2];
-            int index = 0;
-
-            for (int i = startIndex; i < hex.Length; i += 2)
-            {
-                string byteStr = hex.Substring(i, 2);
-
-                if (!IsHexDigit(byteStr[0]) || !IsHexDigit(byteStr[1]))
-                {
-                    return new byte[0];
-                }
-
-                buff[index] = Convert.ToByte(byteStr, 16);
-                index++;
+                buff[i / 2] = Convert.ToByte(normalized.Substring(i, 2), 16);
             }
 
             return buff;
